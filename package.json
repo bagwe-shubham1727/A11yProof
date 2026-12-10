@@ -1,0 +1,22 @@
+{
+  "name": "a11yproof",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A11yProof: accessibility repair agent. Step 1: contract and tests only, no implementation.",
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:step1": "node scripts/check-red.mjs",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

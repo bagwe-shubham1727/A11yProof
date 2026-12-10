@@ -8,3 +8,7 @@ node_modules/
 *.zip
 .venv/
 __pycache__/
+.red-check/
+dist/
+coverage/
+*.log
