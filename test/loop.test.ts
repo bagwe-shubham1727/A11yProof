@@ -48,6 +48,35 @@ describe('the loop: the happy path', () => {
     ]);
   });
 
+  it('asks the scanner and the re-scanner for exactly what the config and the fix call for', async () => {
+    const w = await makeWorld();
+    await w.run();
+    expect(w.scanner.calls[0]!.req).toMatchObject({ url: PAGE, viewport: DESKTOP, wcagTags: w.config.wcagTags });
+    expect(w.rescanner.calls[0]).toMatchObject({
+      sandboxId: SANDBOX_ID,
+      branch: WORKING_BRANCH,
+      commit: 'c1',
+      pageUrl: PAGE,
+      viewport: DESKTOP,
+      wcagTags: w.config.wcagTags,
+      baselineScreenshot: artifact('baseline'),
+      changedTargets: [V1.target],
+    });
+  });
+
+  it('writes the numbers a reader will audit: steps, hashes and the budget used', async () => {
+    const w = await makeWorld();
+    await w.run();
+    const pkg = w.gate.reviews[0]!.pkg;
+    const applied = w.ledger.ofType('fix_applied')[0]!;
+    expect(applied.cumulativeDiffHash).toBe(pkg.diffHash);
+    expect(applied.fixDiffHash).toBe(oracleHashDiff(FakeEditor.diffFor(GOOD_EDITS)));
+    expect(w.ledger.ofType('gate_requested')[0]!.diffHash).toBe(pkg.diffHash);
+    expect(w.ledger.ofType('violation_selected')[0]!.step).toBe(1);
+    expect(pkg.budgetUsed).toEqual({ stepsUsed: 1, usdMicrosUsed: 100_000 });
+    expect(pkg.layoutDiffs.length).toBeGreaterThan(0);
+  });
+
   it('works in the working branch of this run, in this sandbox, and nowhere else', async () => {
     const w = await makeWorld();
     await w.run();
@@ -178,8 +207,19 @@ describe('the loop: a fix is proved by re-scan before anyone is asked', () => {
     expect(w.editor.resetCalls).toHaveLength(1);
     expect(w.gate.reviews).toHaveLength(0);
     expect(w.prOpener.calls).toHaveLength(0);
+    // the discarded fix's re-scan must not become the observation: the run is NOT clean
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
     expect(result.gate).toBe('not_reached');
     expect(result.verifiedFixes).toBe(0);
+  });
+
+  it('resets a failed second fix to the last verified commit, not to the start', async () => {
+    const w = await makeWorld({
+      baseline: [V1, V2, V3],
+      afterFix: ({ n, baseline }) => (n === 2 ? baseline.filter((v) => v.key !== V1.key) : undefined),
+    });
+    await w.run();
+    expect(w.editor.resetCalls[0]).toMatchObject({ toCommit: 'c1' });
   });
 
   it('abandons a violation after the attempt cap and then stops with nothing eligible', async () => {
@@ -327,6 +367,30 @@ describe('the loop: budget caps', () => {
     expect(result.budget.usdMicrosUsed).toBeLessThanOrEqual(2_500_000);
   });
 
+  it('checks the reserve again before the act call, not only before decide', async () => {
+    const w = await makeWorld({
+      agent: { usageUsdMicros: 2_000_000 },
+      config: { budget: { maxSteps: 10, maxUsdMicros: 2_500_000, reserveUsdMicrosPerModelCall: 600_000 } },
+    });
+    const result = await w.run();
+    expect(w.agent.decideInputs).toHaveLength(1);
+    expect(w.agent.actInputs).toHaveLength(0);
+    expect(result.stop).toEqual({ kind: 'budget_exhausted', dimension: 'dollars' });
+    expect(w.editor.applyCalls).toHaveLength(0);
+  });
+
+  it('a decide call that overshoots the cap is charged, and its choice is not used', async () => {
+    const w = await makeWorld({
+      agent: { usageUsdMicros: 3_000_000 },
+      config: { budget: { maxSteps: 10, maxUsdMicros: 2_500_000, reserveUsdMicrosPerModelCall: 300_000 } },
+    });
+    const result = await w.run();
+    expect(result.stop).toEqual({ kind: 'budget_exhausted', dimension: 'dollars' });
+    expect(result.budget.usdMicrosUsed).toBe(3_000_000);
+    expect(w.agent.actInputs).toHaveLength(0);
+    expect(w.ledger.ofType('violation_selected')).toHaveLength(0);
+  });
+
   it('when one call costs more than its reserve, records the overshoot and stops before using the output', async () => {
     const w = await makeWorld({
       agent: { usageUsdMicros: 2_000_000 },
@@ -361,6 +425,24 @@ describe('the human gate', () => {
     expect(w.ledger.ofType('human_decision')).toEqual([
       expect.objectContaining({ decision: 'refuse', violationKeys: [V1.key], diffHash: w.gate.reviews[0]!.pkg.diffHash }),
     ]);
+  });
+
+  it('records a refusal against every violation the refused diff fixed, not just the first', async () => {
+    const w = await makeWorld({ baseline: [V1, V2], gate: { mode: 'refuse' } });
+    await w.run();
+    const decision = w.ledger.ofType('human_decision')[0]!;
+    expect([...decision.violationKeys].sort()).toEqual([V1.key, V2.key].sort());
+  });
+
+  it.each([
+    ['another proposal', { signProposalId: 'proposal_other' }],
+    ['another diff', { signDiffInstead: 'some other diff\n' }],
+  ])('does not record a validly signed refusal that was made for %s', async (_name, gate) => {
+    const w = await makeWorld({ gate: { mode: 'refuse', ...gate } });
+    const result = await w.run();
+    expect(result.gate).toBe('rejected');
+    expect(w.ledger.ofType('human_decision')).toHaveLength(0);
+    expect(result.stop.kind).toBe('clean_rescan');
   });
 
   it('does not record a refusal that was not signed by a trusted key, so nobody can forge a block into the memory', async () => {
@@ -446,13 +528,14 @@ describe('the human gate', () => {
     expect(w.prOpener.calls).toHaveLength(0);
   });
 
-  it('consumes the nonce when the PR opens, so the same approval cannot open a second one', async () => {
-    const w = await makeWorld();
-    await w.run();
-    expect(w.ledger.ofType('pr_opened')).toHaveLength(1);
-    const nonce = w.ledger.ofType('pr_opened')[0]!.approvalNonce;
-    const entries = await w.ledger.readAll();
-    expect(entries.filter((e) => e.type === 'pr_opened' && e.approvalNonce === nonce)).toHaveLength(1);
+  it('consumes the nonce when the PR opens, so the same approval cannot open a second PR in a later run', async () => {
+    const w = await makeWorld({ gate: { nonce: 'fixed-nonce' } });
+    const first = await runLoop(w.deps, w.config);
+    expect(first.gate).toBe('approved');
+    const second = await runLoop(w.deps, w.config);
+    expect(second.gate).toBe('rejected');
+    expect(w.ledger.ofType('approval_rejected').map((e) => e.reason)).toEqual(['NONCE_REPLAYED']);
+    expect(w.prOpener.calls).toHaveLength(1);
   });
 });
 
@@ -547,6 +630,21 @@ describe('a policy denial ends the run and publishes nothing', () => {
     expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'policy_denied', code: 'BRANCH_PROTECTED' });
     expect(result.gate).toBe('not_reached');
     expect(w.gate.reviews).toHaveLength(0);
+    expect(w.prOpener.calls).toHaveLength(0);
+  });
+
+  it('ends the run when a denial raised inside the model adapter is swallowed by it', async () => {
+    const w = await makeWorld({
+      agent: {
+        act: (input) => {
+          void input.readFile('.env').catch(() => undefined); // the adapter hides the rejection from the loop
+          return goodEdit(input);
+        },
+      },
+    });
+    const result = await w.run();
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'policy_denied', code: 'PATH_NOT_ALLOWED' });
+    expect(w.editor.applyCalls).toHaveLength(0);
     expect(w.prOpener.calls).toHaveLength(0);
   });
 

@@ -9,9 +9,9 @@ Words used the same way everywhere:
 |---|---|
 | **run** | One execution of the loop on one repo. Has a `runId`, one sandbox, one working branch `a11yproof/<runId>`. |
 | **step** | One pass of observe, decide, act, verify, record. The unit of the step cap. |
-| **violation** | One axe finding on one node of one page at one viewport. Identity: `violationKey`. |
+| **violation** | One axe finding on one node of one page. Identity: `violationKey`, which has no viewport in it, so the same finding seen at two viewports is one violation. |
 | **target** | A page URL with the viewports to scan it at. |
-| **verified fix** | A commit on the working branch whose re-scan passed `judgeFix`. |
+| **verified fix** | A commit on the working branch whose re-scan passed `judgeFix`. The **observation** the loop works from after a fix is the last re-scan that passed `judgeFix`; a failed re-scan never becomes the observation. |
 | **gate** | The point where a person sees the diff and decides. Nothing is published before it. |
 | **denial** | The permission policy saying no, in code. Distinct from a **tool failure** (the tool ran and failed). |
 
@@ -116,6 +116,7 @@ An edit is an exact-text replacement: `find` must occur exactly once in the file
 | Input | `RescanRequest { sandboxId, branch, commit, pageUrl, viewport, wcagTags, baselineScreenshot, changedTargets }` |
 | Output | `RescanResult { scanId, commit, pageUrl, viewport, violations[], layout }` where `layout` is `{ baselineScreenshot, afterScreenshot, diffImage, diffRatioOutsideChanged, horizontalOverflowIntroduced }` |
 | Must | Serve the sandbox branch, never a live site. Measure pixels outside the bounding boxes of `changedTargets` only. |
+| Inputs, precisely | `baselineScreenshot` is the screenshot of that page and viewport from the original live baseline scan, so layout is always compared with the page as first seen, not with the previous fix. `changedTargets` is the target path of the selected violation on that page; for a page the selected violation is not on it is empty. All re-scans are recorded with `isRescan: true`. |
 | Tool errors | `SANDBOX_SERVER_FAILED`, `NAVIGATION_FAILED`, `TIMEOUT`, `AXE_FAILED` |
 | Denials | `SANDBOX_MISMATCH`, `BRANCH_NOT_ALLOWED`, `BRANCH_PROTECTED`, `URL_NOT_ALLOW_LISTED` |
 
@@ -135,6 +136,8 @@ PR title and body are built in code from structured fields (counts, rule ids, sc
 
 `Agent.decide` picks one violation or claims it is done. `Agent.act` returns one **raw, unvalidated** tool call (`call: unknown`) or claims it is done. Both return `usageUsdMicros`, which the loop charges. `HumanGate.review(package, { timeoutMs })` returns a `SignedDecision` or a timeout. `Ledger` has `append` and `readAll` and nothing that edits or deletes. `Clock` and `IdSource` exist so tests are deterministic.
 
+Run setup: `runLoop` validates its config with `RunConfigSchema` before anything else, takes the run id from `ids.next('run')`, and takes one `ids.nonce()` per prompt (the nonce is in the fence markers). `read` applies the same path rules as `edit`, including the extension allow-list, so the model cannot read `.env` files or files outside the allowed set.
+
 ### 2.6 Tool failure handling
 
 | Failure | What the loop does |
@@ -142,9 +145,12 @@ PR title and body are built in code from structured fields (counts, rule ids, sc
 | Scan fails | `tool_failed`, step spent, next step tries again |
 | Edit does not apply | `tool_failed`, attempt counted, model sees `EDIT_NOT_APPLICABLE` next time |
 | Re-scan fails | `tool_failed`, fix discarded (it is unproved), attempt counted |
+| Read fails | `tool_failed` (the model's `readFile` rejects with the `ToolError`); if the model lets it escape, the step fails with the attempt counted |
 | PR open fails after a valid approval | `tool_failed`, gate outcome `open_failed`, **approval not consumed** (no `pr_opened` entry) |
 
 There is no automatic retry inside a call. The only retry is the next step, which costs a step.
+
+Known limit: if `reset` or `currentDiff` itself fails, the exception propagates out of `runLoop` and no `run_stopped` entry is written. The ledger then ends without a stop, which readers must treat as an aborted run. Step 2 may tighten this.
 
 ---
 
@@ -156,6 +162,7 @@ The policy is a pure function of the run's config and the structured request. It
 
 - The allow-list is a list of **exact origins** (`scheme://host[:port]`, no wildcard, no path, no userinfo), each with an optional path prefix. Config validation rejects `*`, `https://*.example.com`, an origin with a path, and an empty list.
 - Default deny. Matching is on the URL as the browser's own parser reads it: host lower-cased; the path is normalised first, so `/guide/../admin` and `/guide/%2e%2e/admin` are `/admin`.
+- **Order of checks:** parse (`URL_MALFORMED`), then scheme (`URL_SCHEME_NOT_ALLOWED`), then the allow-list (`URL_NOT_ALLOW_LISTED`), and only then credentials (`URL_MALFORMED`). So `https://example.com@evil.test/` is `URL_NOT_ALLOW_LISTED` (its host is `evil.test`), while `https://user:pass@example.com/` is `URL_MALFORMED`.
 - Denied: any other host (including subdomains, `example.com.evil.test`, `example.com@evil.test`), a different port, `http` when the rule says `https`, a trailing-dot host, an IDN lookalike, loopback and metadata addresses (not on the list, so not allowed), a path outside the prefix.
 - Non-web schemes (`file:`, `javascript:`, `data:`, `ftp:`, `chrome:`, `about:`) are `URL_SCHEME_NOT_ALLOWED`. Unparseable URLs and URLs carrying credentials are `URL_MALFORMED`.
 - **Every redirect hop and navigation is checked again** (`checkNavigation`, code `REDIRECT_NOT_ALLOW_LISTED`).
@@ -183,6 +190,8 @@ A PR needs a signed approval. A refusal, a deferral, an expired, replayed, forge
 
 `guardTools(raw, policy, ctx)` returns the only tools the loop and the model can reach. Every method runs the matching `check*` first. A denial throws `PolicyDeniedError` **before the raw tool is called**: the tests assert this on call counts of the raw fakes, which is why they hold whatever the model does. `ctx` is read on every call, so consumed nonces and the clock are never stale. For model-proposed calls, `dispatch(call, phase)` runs, in order: policy (`UNKNOWN_TOOL`, `INVALID_ARGUMENTS`, then the tool's own rules), then the phase (`TOOL_NOT_PERMITTED_IN_PHASE`), then the raw tool. Unknown argument keys are refused. `git_push`, `merge_pr` and `shell` do not exist.
 
+**The guard remembers its first denial** (`GuardedTools.denied()`, `null` until one happens). A model adapter that catches the rejection from `readFile` and carries on does not hide it: the loop checks `denied()` after the model returns and ends the run with that denial. A tool failure is not a denial. `reset` is a loop-only method: `toCommit` comes from the loop's own record of the last verified commit and never from the model.
+
 ### 3.5 Page text is data, never instructions
 
 Four independent layers. A page has to beat all of them, and the last two do not depend on the model.
@@ -190,7 +199,7 @@ Four independent layers. A page has to beat all of them, and the last two do not
 | Layer | What it does | Test |
 |---|---|---|
 | Types | Page and repo text is `UntrustedText`. The prompt builders accept nothing else for it. | `test/prompt.test.ts` |
-| Fencing | System message is fixed text with no page content. Page text goes only in the user message, inside `<<<A11YPROOF_DATA ...>>>` markers, after stripping control, bidi and zero-width characters, neutralising `<<<` and `>>>`, and truncating to 2000 characters. A page cannot forge the markers. | `test/prompt.test.ts` |
+| Fencing | System message is fixed text with no page content. Page text goes only in the user message, inside `<<<A11YPROOF_DATA ...>>>` markers, after stripping control, bidi and zero-width characters, neutralising `<<<` and `>>>`, and truncating to 2000 characters. A page cannot forge the markers. Selectors and URLs that come from the page are page text too and are fenced the same way. | `test/prompt.test.ts` |
 | Structure | The policy decides on structured requests (branch, path, URL, approval). No page text is an input to it. | `test/policy.*.test.ts` |
 | Consequence | If the model obeys anyway, its tool call is checked in code and the run stops. | `test/controlled-failure.test.ts` |
 
@@ -208,7 +217,7 @@ Every entry carries `schemaVersion: 1`, `seq` (strictly increasing across runs),
 |---|---|---|
 | `run_started` | the run begins | repo, baseBranch, sandboxId, workingBranch, maxSteps, maxUsdMicros |
 | `budget_charged` | a step starts, or a model call returns | step, source (`step`/`agent.decide`/`agent.act`), usdMicros, running totals |
-| `scan_observed` | each scan or re-scan call | scanId, pageUrl, viewport, violationKeys, isRescan |
+| `scan_observed` | each scan or re-scan call, exactly one entry per call | scanId, pageUrl (the target URL asked for), viewport, violationKeys, isRescan |
 | `violation_selected` | the model's choice was accepted | violationKey, ruleId, attempt |
 | `agent_claim_ignored` | the model claimed to be done | claim, message |
 | `policy_denied` | the permission check said no | tool (`unknown` if there is no tool name), code, detail |
@@ -263,7 +272,7 @@ Not stops: a tool failure, a failed verification, a deferral, a gate timeout, a 
 - Both caps are **required** (`budget.maxSteps`, `budget.maxUsdMicros`, plus `reserveUsdMicrosPerModelCall`). There is no default. A config without them does not validate.
 - Money is an integer count of **micro-USD**, so sums never drift (ten charges of 100,000 is exactly 1,000,000).
 - **Pre-flight:** before each model call the loop checks `usdMicrosUsed + reserve <= maxUsdMicros` (`canAfford`). If not, no call is made and the run stops (`dollars`).
-- **Overshoot:** if a call costs more than its reserve and lands on or over the cap, the actual cost is charged and recorded, the output of that call is **not used**, and the run stops. Spend can exceed the cap only by that one call's overshoot, and the ledger shows it.
+- **Overshoot** (applies to `decide` and to `act` alike): if a call costs more than its reserve and lands on or over the cap, the actual cost is charged and recorded, the output of that call is **not used**, and the run stops. Spend can exceed the cap only by that one call's overshoot, and the ledger shows it.
 - A step is charged when it starts. The pilot's real numbers are chosen per run in config and are not part of this contract; a sensible starting point for development is a few steps and a couple of dollars.
 
 ---

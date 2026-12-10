@@ -104,6 +104,18 @@ describe('several pages and viewports', () => {
   });
 });
 
+describe('"new" is judged per page and viewport', () => {
+  it('flags a violation that was in the other viewport\u2019s baseline but not in this one', () => {
+    const v1Mobile = makeViolation({ ruleId: 'image-alt', target: ['img.logo'], viewport: 'mobile', key: V1.key });
+    const verdict = judgeFix(
+      V1.key,
+      [pair([V1, V2], [V2]), pair([v1Mobile], [V2], {}, MOBILE)], // V2 is new on mobile only
+      config,
+    );
+    expect(verdict).toMatchObject({ passed: false, failures: ['NEW_VIOLATIONS'], newViolationKeys: [V2.key] });
+  });
+});
+
 describe('bad calls', () => {
   it('throws RangeError when there is nothing to judge, instead of passing on no evidence', () => {
     expect(() => judgeFix(V1.key, [], config)).toThrow(RangeError);

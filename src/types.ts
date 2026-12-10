@@ -12,6 +12,7 @@ import type {
   TOOL_ERROR_CODES,
   TOOL_NAMES,
 } from './codes';
+import type { PolicyDeniedError } from './errors';
 import type { LedgerEntry, NewLedgerEntry } from './schemas';
 
 export type { LedgerEntry, NewLedgerEntry };
@@ -549,9 +550,15 @@ export interface GuardedTools {
    * policy allowed is TOOL_NOT_PERMITTED_IN_PHASE), then the raw tool. Denials throw before any raw call.
    */
   dispatch(call: unknown, phase: readonly ToolName[]): Promise<ToolResult>;
-  /** Reset and currentDiff are loop-only. The model cannot reach them. */
+  /** Reset and currentDiff are loop-only. The model cannot reach them. `toCommit` is trusted from the loop. */
   reset(req: ResetRequest): Promise<{ readonly commit: string }>;
   currentDiff(): Promise<BranchDiff>;
+  /**
+   * The first denial this guard ever raised, or null. The guard remembers it itself, so a denial
+   * that an Agent adapter catches and hides (for example from `readFile`) still ends the run:
+   * the loop checks this after every agent call.
+   */
+  denied(): PolicyDeniedError | null;
 }
 
 /** What the model may see of a violation. Page-derived fields stay wrapped as `UntrustedText`. */
@@ -578,7 +585,10 @@ export interface ActInput {
   readonly violation: AgentViolationView;
   readonly sandboxId: string;
   readonly workingBranch: string;
-  /** Goes through the guard and the path policy. */
+  /**
+   * Goes through the guard and the path policy. A denial rejects the promise, but the guard also
+   * remembers it (`GuardedTools.denied`), so swallowing the rejection does not help.
+   */
   readonly readFile: (path: string) => Promise<UntrustedText>;
   /** Why earlier attempts on this violation failed, for the model to learn from. */
   readonly previousFailures: readonly AttemptFailure[];

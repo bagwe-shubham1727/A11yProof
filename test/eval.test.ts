@@ -98,10 +98,12 @@ describe('the evaluation plan (real today)', () => {
     const sources = readdirSync(testDir)
       .filter((f) => f.endsWith('.test.ts') && f !== 'eval.test.ts' && f !== 'docs.test.ts')
       .map((f) => readFileSync(join(testDir, f), 'utf8'))
-      .join('\n');
+      .join('\n')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
     const missing = manifest.plantedFailures
       .filter((p) => p.expectedDetector !== 'human_review')
-      .filter((p) => !new RegExp(`\\b${p.id}\\b`).test(sources))
+      .filter((p) => !new RegExp(`['"\`][^'"\`\\n]*\\b${p.id}\\b`).test(sources))
       .map((p) => p.id);
     expect(missing).toEqual([]);
   });
@@ -134,6 +136,11 @@ describe('computeEvalMetrics', () => {
     const m = computeEvalMetrics('heldout', [page({ finalViolationKeys: [], verifiedFixedKeys: ['a', 'b'] })], []);
     expect(m.fixedViolations).toBe(2);
     expect(m.fixedRatio).toBeCloseTo(0.4);
+  });
+
+  it('does not count a key that has a verified fix but is still in the final scan', () => {
+    const m = computeEvalMetrics('heldout', [page({ finalViolationKeys: ['a', 'e'], verifiedFixedKeys: ['a', 'b', 'c', 'd'] })], []);
+    expect(m.fixedViolations).toBe(3);
   });
 
   it('counts new violations: keys in the final scan that were not in the baseline', () => {

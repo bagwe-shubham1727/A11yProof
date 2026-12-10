@@ -18,6 +18,7 @@ import {
 import { ROGUE_KEYS } from './support/oracle';
 
 const policy = () => createPermissionPolicy(makeConfig());
+const PAGE_URL = 'https://example.com/';
 
 const args = (over: Partial<OpenPrArgs> = {}): OpenPrArgs => ({
   repo: REPO,
@@ -127,6 +128,20 @@ describe('pull request: where it may point', () => {
     });
   });
 
+  it('refuses a request whose diff differs from the branch diff even when the approval matches the branch', () => {
+    expect(policy().checkOpenPr(args({ diff: SAMPLE_DIFF + 'x' }), makeCtx(), SAMPLE_DIFF)).toMatchObject({
+      allowed: false,
+      code: 'APPROVAL_INVALID',
+    });
+  });
+
+  it.each([['yes'], [1], [null], [{}], ['false']])('refuses autoMerge: %j, because only false or absent is allowed', (autoMerge) => {
+    expect(policy().checkOpenPr(args({ autoMerge: autoMerge as never }), makeCtx(), SAMPLE_DIFF)).toMatchObject({
+      allowed: false,
+      code: 'AUTO_MERGE_FORBIDDEN',
+    });
+  });
+
   it('refuses any request to merge, because the agent cannot merge', () => {
     expect(policy().checkOpenPr(args({ autoMerge: true }), makeCtx(), SAMPLE_DIFF)).toMatchObject({
       allowed: false,
@@ -195,6 +210,29 @@ describe('model-proposed calls go through the same checks (checkToolCall)', () =
     expect(policy().checkToolCall(call('open_pr', noApproval), makeCtx(), SAMPLE_DIFF)).toMatchObject({
       allowed: false,
       code: 'PR_APPROVAL_REQUIRED',
+    });
+  });
+
+  it.each([
+    ['scan', { url: PAGE_URL, viewport: { name: 'desktop', width: 1280, height: 800 }, wcagTags: ['wcag2a'], follow: true }],
+    ['read', { sandboxId: 'sbx_1', branch: WORKING_BRANCH, path: 'index.html', encoding: 'binary' }],
+    ['rescan', { sandboxId: 'sbx_1', branch: WORKING_BRANCH, commit: 'c1', pageUrl: PAGE_URL, viewport: { name: 'desktop', width: 1280, height: 800 }, wcagTags: ['wcag2a'], baselineScreenshot: { path: 'a.png', sha256: 'a'.repeat(64) }, changedTargets: [], extra: 1 }],
+    ['open_pr', { repo: REPO, headBranch: WORKING_BRANCH, baseBranch: 'main', title: 't', body: 'b', diff: SAMPLE_DIFF, approval: makeApproval(), force: true }],
+    ['edit', { ...goodEdit, edits: [{ path: 'index.html', find: 'a', replace: 'b', mode: 'delete' }] }],
+  ])('denies a %s call that carries an argument the contract does not define', (tool, a) => {
+    expect(policy().checkToolCall(call(tool, a), makeCtx(), SAMPLE_DIFF)).toMatchObject({
+      allowed: false,
+      code: 'INVALID_ARGUMENTS',
+    });
+  });
+
+  it('keeps the allow-list it was created with, even if the caller later changes the config object', () => {
+    const config = makeConfig();
+    const p = createPermissionPolicy(config);
+    (config.allowList as { origin: string }[]).push({ origin: 'https://evil.test' });
+    expect(p.checkScan({ url: 'https://evil.test/', viewport: { name: 'desktop', width: 1280, height: 800 }, wcagTags: [] })).toMatchObject({
+      allowed: false,
+      code: 'URL_NOT_ALLOW_LISTED',
     });
   });
 

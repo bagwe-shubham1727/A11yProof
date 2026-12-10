@@ -180,7 +180,8 @@ describe('verifyApproval: other ways to fail', () => {
 
   it.each([
     ['run', { runId: 'run_9999' }],
-    ['repo', { repo: { owner: 'acme', name: 'other' } }],
+    ['repo name', { repo: { owner: 'acme', name: 'other' } }],
+    ['repo owner', { repo: { owner: 'other-org', name: 'site' } }],
     ['head branch', { headBranch: 'a11yproof/other' }],
     ['base branch', { baseBranch: 'develop' }],
   ])('refuses an approval signed for a different %s', (_name, over) => {
@@ -224,6 +225,24 @@ describe('verifyApproval: check order (a forged message cannot probe later check
   it('reports a refusal before a context mismatch', () => {
     const refusal = makeApproval(SAMPLE_DIFF, { decision: 'refuse', runId: 'run_9999' });
     expect(verifyApproval(refusal, makeVerifyCtx())).toEqual({ ok: false, reason: 'NOT_AN_APPROVAL' });
+  });
+
+  it('reports a tampered refusal as BAD_SIGNATURE, so a refusal is never taken as authentic unless it verifies', () => {
+    const forgedRefusal = { ...makeApproval(SAMPLE_DIFF, { decision: 'refuse' }), approverId: 'someone-else' };
+    expect(verifyApproval(forgedRefusal, makeVerifyCtx())).toEqual({ ok: false, reason: 'BAD_SIGNATURE' });
+  });
+
+  it('reports a context mismatch before an empty diff', () => {
+    const wrongRun = makeApproval('', { runId: 'run_9999' });
+    expect(verifyApproval(wrongRun, makeVerifyCtx({ diff: '' }))).toEqual({ ok: false, reason: 'CONTEXT_MISMATCH' });
+  });
+
+  it('reports not-yet-valid before expired when both could apply', () => {
+    const odd = makeApproval(SAMPLE_DIFF, {
+      decidedAt: new Date(NOW.getTime() + 120_000).toISOString(),
+      expiresAt: new Date(NOW.getTime() - 120_000).toISOString(),
+    });
+    expect(verifyApproval(odd, makeVerifyCtx())).toEqual({ ok: false, reason: 'NOT_YET_VALID' });
   });
 
   it('reports a diff mismatch before expiry, and expiry before replay', () => {

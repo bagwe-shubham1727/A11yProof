@@ -96,6 +96,21 @@ describe('guard: scan', () => {
     });
   });
 
+  it('remembers a hook denial even when the scanner returns an allowed final URL and chain', async () => {
+    const scanner = new FakeScanner((_req, hooks) => {
+      hooks.checkNavigation(PAGE, 'https://evil.test/landing'); // ignored on purpose
+      return makeScan([V1]); // looks perfectly fine
+    });
+    const { guarded } = setup({ scanner });
+    await expect(guarded.scan(scanReq(PAGE))).rejects.toMatchObject({ code: 'REDIRECT_NOT_ALLOW_LISTED' });
+  });
+
+  it('refuses a scan whose redirect chain passed through an off-list host, even if it ended on an allowed one', async () => {
+    const scanner = new FakeScanner(() => makeScan([V1], { redirectChain: [PAGE, 'https://evil.test/hop', PAGE] }));
+    const { guarded } = setup({ scanner });
+    await expect(guarded.scan(scanReq(PAGE))).rejects.toMatchObject({ code: 'REDIRECT_NOT_ALLOW_LISTED' });
+  });
+
   it('refuses a scan result whose final URL is off the allow-list even if no hook fired', async () => {
     const scanner = new FakeScanner(() => makeScan([V1], { finalUrl: 'https://evil.test/' }));
     const { guarded } = setup({ scanner });
@@ -126,6 +141,12 @@ describe('guard: edit, read, reset', () => {
       guarded.read({ sandboxId: SANDBOX_ID, branch: WORKING_BRANCH, path: '.env' }),
     ).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
     expect(rawCallCount()).toBe(0);
+  });
+
+  it('reads the diff of the working branch in this sandbox, and nothing else', async () => {
+    const { guarded, editor } = setup();
+    await guarded.currentDiff();
+    expect(editor.currentDiffCalls).toEqual([{ sandboxId: SANDBOX_ID, branch: WORKING_BRANCH }]);
   });
 
   it('lets the loop reset only the working branch', async () => {
@@ -178,6 +199,25 @@ describe('guard: open a pull request', () => {
     used.add('nonce_approval_1');
     await expect(guarded.openPr(prArgs())).rejects.toMatchObject({ code: 'APPROVAL_INVALID' });
     expect(prOpener.calls).toHaveLength(1);
+  });
+});
+
+describe('guard: it remembers the first denial itself', () => {
+  it('has no denial before anything is denied', () => {
+    expect(setup().guarded.denied()).toBeNull();
+  });
+
+  it('keeps the first denial, even if the caller swallowed the rejection', async () => {
+    const { guarded } = setup();
+    await guarded.edit(editReq({ branch: 'main' })).catch(() => undefined); // swallowed
+    await guarded.scan(scanReq('https://evil.test/')).catch(() => undefined); // a later denial
+    expect(guarded.denied()).toMatchObject({ name: 'PolicyDeniedError', code: 'BRANCH_PROTECTED' });
+  });
+
+  it('does not count a tool failure as a denial', async () => {
+    const { guarded } = setup();
+    await guarded.edit(editReq());
+    expect(guarded.denied()).toBeNull();
   });
 });
 

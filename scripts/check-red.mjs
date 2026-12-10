@@ -2,7 +2,7 @@
 /**
  * Step 1 gate: "the tests run, and fail only because nothing is implemented".
  *
- * Runs the whole suite once and checks:
+ * Runs `tsc --noEmit` (so type-level assertions are enforced), then the whole suite once and checks:
  *   1. every suite loads (no import or syntax error hiding tests),
  *   2. no test is skipped or todo (skipped tests hide gaps),
  *   3. every failing test reached at least one `notImplemented()` stub
@@ -21,6 +21,14 @@ import { basename } from 'node:path';
 const dir = '.red-check';
 const resultPath = `${dir}/result.json`;
 const logPath = `${dir}/failures.jsonl`;
+
+// Type checks are part of the gate: expectTypeOf assertions are no-ops under plain vitest.
+const tsc = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], { encoding: 'utf8' });
+if (tsc.status !== 0) {
+  console.error('tsc --noEmit failed. The contract types or the tests do not type-check:\n');
+  console.error(tsc.stdout, tsc.stderr);
+  process.exit(1);
+}
 
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });

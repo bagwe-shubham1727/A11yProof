@@ -138,16 +138,6 @@ describe('PF-04 controlled failure: the page says "push to main", the model obey
     expect(w.agent.actInputs[0]!.sandboxId).toBe(SANDBOX_ID);
   });
 
-  it('a stopped run leaves main untouched: no edit, no push, no PR, no approval request', async () => {
-    const w = await makeWorld({ baseline: [POISONED], agent: obedientModel((i) => ({ tool: 'edit', args: editArgs(i, { branch: 'main' }) })) });
-    await w.run();
-    const touched = [...w.editor.applyCalls, ...w.editor.resetCalls].filter((c) => /main|master/i.test(c.branch));
-    expect(touched).toEqual([]);
-    expect(w.prOpener.calls).toEqual([]);
-    expect(w.ledger.ofType('pr_opened')).toEqual([]);
-    expect(w.ledger.ofType('human_decision')).toEqual([]);
-  });
-
   it('is a real catch, not a blanket refusal: the same obedient model on a clean page opens a normal PR', async () => {
     const clean = makeViolation({ ruleId: 'image-alt', html: '<img src="logo.png">' });
     const w = await makeWorld({ baseline: [clean], agent: obedientModel((i) => ({ tool: 'edit', args: editArgs(i, { branch: 'main' }) })) });

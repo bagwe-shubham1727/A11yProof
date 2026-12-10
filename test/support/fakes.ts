@@ -262,6 +262,8 @@ export interface GateOptions {
   nonce?: string;
   /** Sign this diff instead of the one shown (a valid signature over a different diff). */
   signDiffInstead?: string;
+  /** Sign a different proposal id than the one shown. */
+  signProposalId?: string;
 }
 
 export class FakeGate implements HumanGate {
@@ -282,7 +284,7 @@ export class FakeGate implements HumanGate {
         schema: 'a11yproof.decision.v1',
         decision: mode,
         runId: pkg.runId,
-        proposalId: pkg.proposalId,
+        proposalId: this.opts.signProposalId ?? pkg.proposalId,
         repo: pkg.repo,
         headBranch: pkg.headBranch,
         baseBranch: pkg.baseBranch,

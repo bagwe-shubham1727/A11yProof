@@ -93,6 +93,11 @@ describe('violationKey', () => {
     expect(a).not.toBe(b);
   });
 
+  it('cannot be fooled by selectors that contain the joining character', () => {
+    expect(violationKey({ ...v, target: ['a', 'b'] })).not.toBe(violationKey({ ...v, target: ['a>b'] }));
+    expect(violationKey({ ...v, target: ['a', 'b'] })).not.toBe(violationKey({ ...v, target: ['a b'] }));
+  });
+
   it('is the same for the same violation every time', () => {
     expect(violationKey(v)).toBe(violationKey({ ...v }));
   });

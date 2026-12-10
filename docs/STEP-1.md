@@ -24,7 +24,7 @@ npm install
 npm run test:step1
 ```
 
-`test:step1` is the one to run. It runs the whole suite and then checks the thing step 1 promises: **every red test is red only because the code is not written yet.** It exits 0 in that state and exits 1 if any test fails for a different reason (a typo, a broken fake, a wrong assertion), if a suite fails to load, or if any test is skipped.
+`test:step1` is the one to run. It first runs `tsc --noEmit` (so the type-level assertions in the tests are enforced; plain Vitest does not check them), then runs the whole suite and checks the thing step 1 promises: **every red test is red only because the code is not written yet.** It exits 0 in that state and exits 1 if any test fails for a different reason (a typo, a broken fake, a wrong assertion), if a suite fails to load, or if any test is skipped.
 
 ```bash
 npm test
@@ -66,8 +66,9 @@ Run `npm run test:step1` for the current numbers; it prints a table per file and
 
 - **Red for the right reason.** `test/setup.ts` records which stub each failing test reached. `scripts/check-red.mjs` fails if a red test reached none.
 - **Fakes do not use the code under test.** Hashing and signing in the fakes come from an independent oracle in `test/support/oracle.ts` (`node:crypto`), so a bug in `hashDiff` cannot hide behind itself.
-- **Negative assertions have a positive twin.** "The raw editor was not called" is paired with a test that shows it is called when the request is allowed. The controlled-failure suite includes a clean-page run of the same model that opens a normal PR, so the catch is a real catch.
+- **Negative assertions mostly have a positive twin.** "The raw editor was not called" is paired, where it makes sense, with a test that shows it is called when the request is allowed. The controlled-failure suite includes a clean-page run of the same model that opens a normal PR, so the catch is a real catch.
 - **Fakes validate.** The in-memory ledger rejects any entry that does not match the schema.
+- **The suite can be satisfied.** Before this PR, a throwaway implementation (not committed) was written against the tests in a scratch copy: all tests went green, the type check passed, and the result was stable under shuffled test order. Mutating that implementation (changing one rule at a time) was also used to find and fix tests that were too weak. That implementation is not part of this PR and is not step 2's starting point.
 - **A planted failure with no test fails the suite.** `eval.test.ts` checks that every code-checked case in `eval/manifest.json` has a test with its id in the title.
 
 ## What step 2 does
