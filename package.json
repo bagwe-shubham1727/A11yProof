@@ -2,20 +2,29 @@
   "name": "a11yproof",
   "version": "0.0.0",
   "private": true,
-  "description": "A11yProof: accessibility repair agent. Step 1: contract and tests only, no implementation.",
+  "description": "A11yProof: accessibility repair agent. Steps 1 and 2: contract, tests, the loop and the tools.",
   "type": "module",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:step1": "node scripts/check-red.mjs",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:adapters": "vitest run --config vitest.adapters.config.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "@axe-core/playwright": "^4.14.1",
+    "axe-core": "^4.14.1",
+    "playwright": "^1.63.0",
+    "pngjs": "^7.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "@types/pngjs": "^6.0.5",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }
