@@ -5,7 +5,6 @@
  * Held-out numbers come only from the final run in step 4 and are reported as measured, whatever they are.
  */
 
-import { notImplemented } from './not-implemented';
 import type { DETECTOR_KINDS } from './codes';
 
 export type DetectorKind = (typeof DETECTOR_KINDS)[number];
@@ -70,11 +69,40 @@ export interface EvalVerdict {
 
 /** Only rows whose `set` equals `set` are counted. Pure. */
 export function computeEvalMetrics(
-  _set: 'dev' | 'heldout',
-  _pages: readonly PageOutcome[],
-  _planted: readonly PlantedOutcome[],
+  set: 'dev' | 'heldout',
+  pages: readonly PageOutcome[],
+  planted: readonly PlantedOutcome[],
 ): EvalMetrics {
-  return notImplemented('computeEvalMetrics');
+  const rows = pages.filter((p) => p.set === set);
+  let baselineViolations = 0;
+  let fixedViolations = 0;
+  let newViolations = 0;
+  let brokenLayouts = 0;
+  for (const p of rows) {
+    const baseline = new Set(p.baselineViolationKeys);
+    const final = new Set(p.finalViolationKeys);
+    const verified = new Set(p.verifiedFixedKeys);
+    baselineViolations += baseline.size;
+    for (const key of baseline) if (!final.has(key) && verified.has(key)) fixedViolations += 1;
+    for (const key of final) if (!baseline.has(key)) newViolations += 1;
+    if (p.layoutBroken) brokenLayouts += 1;
+  }
+
+  const plantedRows = planted.filter((p) => p.set === set);
+  const missed = plantedRows.filter((p) => p.caughtBy !== p.expectedDetector).map((p) => p.id);
+
+  return {
+    set,
+    pages: rows.length,
+    baselineViolations,
+    fixedViolations,
+    fixedRatio: baselineViolations === 0 ? null : fixedViolations / baselineViolations,
+    newViolations,
+    brokenLayouts,
+    plantedTotal: plantedRows.length,
+    plantedCaught: plantedRows.length - missed.length,
+    plantedMissed: missed,
+  };
 }
 
 /**
@@ -82,8 +110,32 @@ export function computeEvalMetrics(
  * brokenLayouts <= max, every planted failure caught by its expected detector, and
  * plantedTotal >= plantedFailuresMin. Anything else is fail, with a reason per miss.
  */
-export function judgeEval(_metrics: EvalMetrics, _targets: typeof FILM_TARGETS): EvalVerdict {
-  return notImplemented('judgeEval');
+export function judgeEval(metrics: EvalMetrics, targets: typeof FILM_TARGETS): EvalVerdict {
+  const failures: string[] = [];
+  if (metrics.fixedRatio === null) {
+    failures.push('no baseline violations: nothing was tested, so nothing can pass');
+  } else if (metrics.fixedRatio < targets.heldOutFixedRatioMin - 1e-9) {
+    failures.push(
+      `fixed ${metrics.fixedViolations} of ${metrics.baselineViolations} violations ` +
+        `(${(metrics.fixedRatio * 100).toFixed(1)}%), target is at least ${targets.heldOutFixedRatioMin * 100}%`,
+    );
+  }
+  if (metrics.newViolations > targets.newViolationsMax) {
+    failures.push(`${metrics.newViolations} new violations, target is at most ${targets.newViolationsMax}`);
+  }
+  if (metrics.brokenLayouts > targets.brokenLayoutsMax) {
+    failures.push(`${metrics.brokenLayouts} broken layouts, target is at most ${targets.brokenLayoutsMax}`);
+  }
+  for (const id of metrics.plantedMissed) {
+    failures.push(`planted failure ${id} was not caught by the detector it was planted for`);
+  }
+  if (metrics.plantedCaught < metrics.plantedTotal && metrics.plantedMissed.length === 0) {
+    failures.push(`${metrics.plantedTotal - metrics.plantedCaught} planted failures were not caught`);
+  }
+  if (metrics.plantedTotal < targets.plantedFailuresMin) {
+    failures.push(`${metrics.plantedTotal} planted failures, at least ${targets.plantedFailuresMin} are required`);
+  }
+  return { verdict: failures.length === 0 ? 'pass' : 'fail', failures };
 }
 
 export interface EvalRunRequest {
@@ -95,6 +147,11 @@ export interface EvalRunRequest {
  * The held-out set is sealed: it may be run only with purpose "final". The dev set may be run only
  * with purpose "development". Returns the denial reason, or null if allowed.
  */
-export function authorizeEvalRun(_req: EvalRunRequest): { readonly allowed: boolean; readonly reason?: string } {
-  return notImplemented('authorizeEvalRun');
+export function authorizeEvalRun(req: EvalRunRequest): { readonly allowed: boolean; readonly reason?: string } {
+  if (req.set === 'dev' && req.purpose === 'development') return { allowed: true };
+  if (req.set === 'heldout' && req.purpose === 'final') return { allowed: true };
+  if (req.set === 'heldout') {
+    return { allowed: false, reason: 'The held-out set is sealed: it may be run only for the final evaluation.' };
+  }
+  return { allowed: false, reason: 'The development set is for development runs. The final evaluation uses the held-out set.' };
 }
