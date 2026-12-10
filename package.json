@@ -2,7 +2,7 @@
   "name": "a11yproof",
   "version": "0.0.0",
   "private": true,
-  "description": "A11yProof: accessibility repair agent. Steps 1 and 2: contract, tests, the loop and the tools.",
+  "description": "A11yProof: accessibility repair agent. Steps 1 to 3: contract, tests, the loop and tools, the human gate and the GitHub App opener.",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -12,7 +12,9 @@
     "test": "vitest run",
     "test:step1": "node scripts/check-red.mjs",
     "test:watch": "vitest",
-    "test:adapters": "vitest run --config vitest.adapters.config.ts"
+    "test:adapters": "vitest run --config vitest.adapters.config.ts",
+    "a11yproof": "tsx src/cli/a11yproof.ts",
+    "gate": "tsx src/cli/gate.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.19.0",
@@ -25,6 +27,7 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "@types/pngjs": "^6.0.5",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }
