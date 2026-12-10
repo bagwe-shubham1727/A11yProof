@@ -32,7 +32,15 @@ const SAFE_GIT = [
 
 const MAX_READ_BYTES = 200_000;
 
-async function git(cwd: string, args: readonly string[], input?: string): Promise<string> {
+/** The diff flags. One definition, so the editor and the PR opener produce byte-identical diffs. */
+export const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'] as const;
+
+/** The diff of a commit against the base commit, exactly as the editor produces it. */
+export function diffAgainstBase(dir: string, baseCommit: string, commit: string): Promise<string> {
+  return git(dir, ['diff', ...DIFF_FLAGS, baseCommit, commit]);
+}
+
+export async function git(cwd: string, args: readonly string[], input?: string): Promise<string> {
   try {
     const { stdout } = await run('git', [...SAFE_GIT, ...args], {
       cwd,
@@ -191,10 +199,7 @@ export class GitSandboxEditor implements EditorTool {
 
   private async diffArgs(args: readonly string[]): Promise<string> {
     const [cmd, ...rest] = args;
-    return git(this.sandbox.dir, [
-      cmd as string, '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
-      '--src-prefix=a/', '--dst-prefix=b/', ...rest,
-    ]);
+    return git(this.sandbox.dir, [cmd as string, ...DIFF_FLAGS, ...rest]);
   }
 
   private branchDiff(): Promise<string> {
