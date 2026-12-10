@@ -515,6 +515,8 @@ export interface PermissionPolicy {
   checkRead(req: ReadRequest, ctx: PolicyContext): Decision;
   checkEdit(req: EditRequest, ctx: PolicyContext): Decision;
   checkRescan(req: RescanRequest, ctx: PolicyContext): Decision;
+  /** Loop-only. Same branch and sandbox rules as `checkEdit`; `toCommit` must look like a commit id. */
+  checkReset(req: ResetRequest, ctx: PolicyContext): Decision;
   /** `diff` is the branch's current diff, re-read by the caller just before opening. */
   checkOpenPr(args: OpenPrArgs, ctx: PolicyContext, currentDiff: string): Decision;
 }
