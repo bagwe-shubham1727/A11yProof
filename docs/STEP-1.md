@@ -1,8 +1,10 @@
 # STEP 1: the contract and the tests
 
+> **Step 2 is done.** Everything below describes step 1 as it was written, when most of the suite was red on purpose. The stubs, `src/not-implemented.ts` and the stub-tracking in `test/setup.ts` and `scripts/check-red.mjs` have been removed. Today `npm run test:step1` runs the type check and the whole suite and exits 0 only if **all** tests are green and none is skipped. What step 2 built: [STEP-2.md](STEP-2.md).
+
 Build step 1 of [PROJECT-BRIEF.md](PROJECT-BRIEF.md): the contract and the tests, written before any code.
 
-**The agent is not built.** What exists is the written contract, typed interfaces and schemas, and a test suite that encodes the contract. Most of the suite is **red on purpose**.
+**At the time of step 1 the agent was not built.** What existed was the written contract, typed interfaces and schemas, and a test suite that encodes the contract. Most of the suite was **red on purpose**.
 
 | Read | What it is |
 |---|---|
@@ -71,12 +73,8 @@ Run `npm run test:step1` for the current numbers; it prints a table per file and
 - **The suite can be satisfied.** Before this PR, a throwaway implementation (not committed) was written against the tests in a scratch copy: all tests went green, the type check passed, and the result was stable under shuffled test order. Mutating that implementation (changing one rule at a time) was also used to find and fix tests that were too weak. That implementation is not part of this PR and is not step 2's starting point.
 - **A planted failure with no test fails the suite.** `eval.test.ts` checks that every code-checked case in `eval/manifest.json` has a test with its id in the title.
 
-## What step 2 does
+## What step 2 did
 
-Step 2 is "the loop and tools". It is done when `npm run test:step1` reports **all tests green** and `src/not-implemented.ts` has been deleted:
-
-1. Implement the stubs in `src/` until the tests pass: `policy`, `approval`, `ledger`, `budget`, `stop`, `verify`, `prompt`, `loop`, `eval`.
-2. Add the real adapters behind the ports: Playwright + axe-core for `ScannerTool` and `RescannerTool`, the sandboxed editor, the Claude API behind `Agent`, and a file-backed `Ledger`. Add them without editing the tests that encode the contract.
-3. Decide the items listed under "Left for step 2" in [CONTRACT.md](CONTRACT.md).
+Step 2 ("the loop and tools") implemented every stub until `npm run test:step1` was all green, deleted `src/not-implemented.ts` and the stub tracking, added the real adapters behind the ports without editing a contract test, and decided the items that were "Left for step 2" in [CONTRACT.md](CONTRACT.md) (see [DECISIONS.md](DECISIONS.md), ADR-0004 to ADR-0008). Details: [STEP-2.md](STEP-2.md).
 
 Steps 3 to 5 (human gate and GitHub App, evaluation, pilot) are untouched. **No result has been measured.** The film's numbers are targets.

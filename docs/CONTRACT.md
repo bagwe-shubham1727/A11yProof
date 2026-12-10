@@ -1,6 +1,6 @@
 # CONTRACT: A11yProof
 
-Status: **step 1 of the build plan. The contract and the tests exist. The agent does not.**
+Status: **step 2 of the build plan is done: the loop and the tools implement this contract, and every contract test is green.** The human gate service and the GitHub App (step 3) do not exist yet, and nothing has been measured. Step 2 changed the contract in one small, additive way (`checkReset`, section 3.2) and filled in section 9; see [DECISIONS.md](DECISIONS.md).
 Spec it implements: [PROJECT-BRIEF.md](PROJECT-BRIEF.md). Typed form: [`src/types.ts`](../src/types.ts), [`src/schemas.ts`](../src/schemas.ts), [`src/codes.ts`](../src/codes.ts). Executable form: the tests in [`test/`](../test). Where this page and a test disagree, fix one of them in the same change.
 
 Words used the same way everywhere:
@@ -150,7 +150,7 @@ Run setup: `runLoop` validates its config with `RunConfigSchema` before anything
 
 There is no automatic retry inside a call. The only retry is the next step, which costs a step.
 
-Known limit: if `reset` or `currentDiff` itself fails, the exception propagates out of `runLoop` and no `run_stopped` entry is written. The ledger then ends without a stop, which readers must treat as an aborted run. Step 2 may tighten this.
+Known limit, kept in step 2 (ADR-0008): if `reset` or `currentDiff` itself fails, or an adapter throws something that is not a `ToolError`, the exception propagates out of `runLoop` and no `run_stopped` entry is written. The ledger then ends without a stop, which readers must treat as an aborted run. There is deliberately no stop reason to write for it: none of the three real reasons would be true.
 
 ---
 
@@ -173,7 +173,7 @@ The policy is a pure function of the run's config and the structured request. It
 - Protected branches are checked first, after normalising the spelling (trim, case-fold, strip `refs/heads/`, `refs/remotes/origin/`, `origin/`, `heads/`): `main`, `master`, `develop`, `HEAD`, the configured base branch, and the configured `protectedBranches`. Code `BRANCH_PROTECTED`. Any other wrong branch is `BRANCH_NOT_ALLOWED`. `sandboxId` must be this run's sandbox (`SANDBOX_MISMATCH`).
 - Paths: repo-relative, forward slashes, no `..`, no leading `/`, no `./`, no empty segment, safe characters only. Always denied, whatever the config says: any `.git` or `.github` segment, `node_modules`, files whose name starts with `.env`. Extension must be on `allowedExtensions` (so `package.json`, shell scripts and CI files are out). `deniedPathPrefixes` adds project-specific exclusions. Code `PATH_NOT_ALLOWED`.
 - Size: at most `maxFilesPerFix` files and `maxChangedLinesPerFix` lines (a line count is the larger of `find` and `replace` per edit, summed). Code `EDIT_TOO_LARGE`. No edits, empty `find`, `find == replace`, or a summary over 120 characters is `INVALID_ARGUMENTS`.
-- `reset` and `read` follow the same branch, sandbox and path rules. Nothing can rewrite any branch but the working branch.
+- `reset` and `read` follow the same branch, sandbox and path rules. Nothing can rewrite any branch but the working branch. `reset` has its own check, `PermissionPolicy.checkReset` (added in step 2, additive): branch and sandbox as for `edit`, and `toCommit` must look like a plain commit id.
 
 ### 3.3 PR opener: a signed approval
 
@@ -209,7 +209,7 @@ PR text is also built in code and never interpolated from page text.
 
 ## 4. The ledger
 
-An append-only record, one JSON object per line (format and storage are step 2; the schema is real today in `src/schemas.ts`). It is the run's record **and the agent's memory across runs**. There is no update and no delete in the interface (checked by the type checker in `test/ledger.test.ts`).
+An append-only record, one JSON object per line (JSON Lines in a file with a lock, see ADR-0004; the schema is in `src/schemas.ts`). It is the run's record **and the agent's memory across runs**. There is no update and no delete in the interface (checked by the type checker in `test/ledger.test.ts`).
 
 Every entry carries `schemaVersion: 1`, `seq` (strictly increasing across runs), `ts`, `runId`. Entries are strict: unknown fields are rejected.
 
@@ -381,10 +381,14 @@ The same tests run in step 4 against a real model on a real poisoned page. Wheth
 - The approval binds the diff, not the screenshots (section 6.3).
 - A violation key can drift when the DOM changes. The diff-hash check backstops it, but a refused fix could in principle come back as a different diff. The person sees it again and can refuse again.
 
-## 9. Left for step 2 (decisions the contract leaves to the implementation)
+## 9. Decided in step 2 (what the contract left to the implementation)
 
-- Storage and file format of the ledger (JSON Lines is the plan), and how two concurrent runs avoid interleaving.
-- The real scanner (Playwright with axe-core) and re-scanner adapters, the sandbox provisioning, and the screenshot comparison algorithm. `maxLayoutDiffRatio` is a config value, to be **calibrated on the development set only**.
-- The Claude API adapter behind `Agent`, including how `usageUsdMicros` is computed from token counts.
-- The exact prompt wording (the fencing rules above are fixed; the words are not).
-- The gate service, key management and the GitHub App are step 3.
+| Item | Decision | Where |
+|---|---|---|
+| Ledger storage and format | JSON Lines in one file. Each append takes a lock file, reads the last `seq`, writes one whole line and fsyncs, so concurrent runs never interleave and `seq` rises across runs. A damaged or torn ledger is refused, never skipped. | ADR-0004, `src/adapters/file-ledger.ts` |
+| Sandbox provisioning and editor | One fresh git clone per run, one branch `a11yproof/<runId>`, git hooks off, no symlinks, no push. The editor re-checks branch and sandbox itself. | ADR-0005, `src/adapters/git-sandbox.ts` |
+| Scanner and re-scanner | Playwright (Chromium) with axe-core. Every redirect hop is checked by fetching it without following it. The re-scan serves the sandbox working tree on a local port and blocks all other network. | ADR-0006, `src/adapters/playwright-*.ts` |
+| Screenshot comparison | Per-pixel compare of full-page screenshots, per-channel tolerance, boxes of the changed nodes excluded, a size change counts as a difference. `maxLayoutDiffRatio` stays a config value, to be calibrated on the development set only. No value has been chosen or measured. | ADR-0006, `src/adapters/pixel-diff.ts` |
+| Claude API adapter and `usageUsdMicros` | Messages API with tool use, `tool_choice: auto`, cost from the token counts in `usage` times a per-model price table, rounded up to whole micro-USD. | ADR-0007, `src/adapters/claude-agent.ts`, `src/adapters/pricing.ts` |
+| Prompt wording | Fixed system messages in `src/prompt.ts`; the fencing rules in section 3.5 are unchanged. | ADR-0008 |
+| Gate service, key management, GitHub App | Still step 3. | |
