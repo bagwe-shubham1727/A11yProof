@@ -45,7 +45,7 @@ await runLoop(
 );
 ```
 
-`runId` must be the id `ids.next('run')` will return, because the loop derives the working branch from it. Provisioning the sandbox from inside the run's own id source is a step 3 wiring detail.
+`runId` must be the id `ids.next('run')` will return, because the loop derives the working branch from it. (Step 3 fixed this hand-off: `executeRun` in `src/run.ts` mints the id once, provisions the sandbox with it and gives the loop an id source that returns it. See [STEP-3.md](STEP-3.md) and ADR-0012.)
 
 ## What is still open for later steps
 

@@ -1,6 +1,6 @@
 # CONTRACT: A11yProof
 
-Status: **step 2 of the build plan is done: the loop and the tools implement this contract, and every contract test is green.** The human gate service and the GitHub App (step 3) do not exist yet, and nothing has been measured. Step 2 changed the contract in one small, additive way (`checkReset`, section 3.2) and filled in section 9; see [DECISIONS.md](DECISIONS.md).
+Status: **step 3 of the build plan is done: the human gate service and the real PR opener exist, and every contract test is green.** The GitHub App has not been created (a person has to do that, see [STEP-3.md](STEP-3.md)), nothing has been run against a real site or repository, and nothing has been measured. Step 2 added `checkReset` (section 3.2). Step 3 changed the contract only by additions, listed in section 9; see [DECISIONS.md](DECISIONS.md).
 Spec it implements: [PROJECT-BRIEF.md](PROJECT-BRIEF.md). Typed form: [`src/types.ts`](../src/types.ts), [`src/schemas.ts`](../src/schemas.ts), [`src/codes.ts`](../src/codes.ts). Executable form: the tests in [`test/`](../test). Where this page and a test disagree, fix one of them in the same change.
 
 Words used the same way everywhere:
@@ -132,11 +132,13 @@ An edit is an exact-text replacement: `find` must occur exactly once in the file
 
 PR title and body are built in code from structured fields (counts, rule ids, scan ids, the diff hash). Page text is never interpolated into them. Pushing the branch is part of opening the PR, so **nothing leaves the sandbox before an approval is verified.**
 
+The real opener (step 3, ADR-0011) does not rely on the caller or on the type alone. In order: it re-runs `checkOpenPr` at run time (a cast around the `VerifiedApproval` brand does not help; it throws the same denials); it re-derives the diff from the branch and compares it with the approved diff before anything is sent (`DIFF_MISMATCH`); it requires title and body to be exactly the text `pr-text.ts` builds (otherwise `INVALID_ARGUMENTS`); it pushes exactly one verified commit to exactly `refs/heads/<workingBranch>`, never forced; it opens the PR; and only after the PR exists does it mark the approval nonce consumed. A failure at any step before that leaves the nonce unused. The durable record of consumption stays the ledger's `pr_opened` entry.
+
 ### 2.5 The model (`Agent`) and the other ports
 
 `Agent.decide` picks one violation or claims it is done. `Agent.act` returns one **raw, unvalidated** tool call (`call: unknown`) or claims it is done. Both return `usageUsdMicros`, which the loop charges. `HumanGate.review(package, { timeoutMs })` returns a `SignedDecision` or a timeout. `Ledger` has `append` and `readAll` and nothing that edits or deletes. `Clock` and `IdSource` exist so tests are deterministic.
 
-Run setup: `runLoop` validates its config with `RunConfigSchema` before anything else, takes the run id from `ids.next('run')`, and takes one `ids.nonce()` per prompt (the nonce is in the fence markers). `read` applies the same path rules as `edit`, including the extension allow-list, so the model cannot read `.env` files or files outside the allowed set.
+Run setup: `runLoop` validates its config with `RunConfigSchema` before anything else, takes the run id from `ids.next('run')`, and takes one `ids.nonce()` per prompt (the nonce is in the fence markers). The entry point (`executeRun`, ADR-0012) mints the run id first, provisions the sandbox and builds the PR opener with it, and gives the loop an id source that returns that same id once. `read` applies the same path rules as `edit`, including the extension allow-list, so the model cannot read `.env` files or files outside the allowed set.
 
 ### 2.6 Tool failure handling
 
@@ -308,7 +310,19 @@ After the loop, if the working branch holds at least one verified fix and the ru
 
 ### 6.3 What the approval does not bind
 
-It binds the diff, the repo, the branches and the run. It does not bind the screenshots. Evidence is content-addressed (sha256 in each reference) so what the person saw can be fetched again, but a person approving a bad diff while being shown wrong screenshots is a gate-service concern for step 3.
+It binds the diff, the repo, the branches and the run. It does not bind the screenshots. Evidence is content-addressed (sha256 in each reference) so what the person saw can be fetched again. A person approving a bad diff while being shown wrong screenshots is a gate-service concern, handled in 6.4.
+
+### 6.4 The gate service (step 3, ADR-0009 and ADR-0010)
+
+The gate is a separate process (a local page on 127.0.0.1) that holds the only private key. Rules it enforces in code, tested in [`test/gate.service.test.ts`](../test/gate.service.test.ts) and [`test/gate.http.test.ts`](../test/gate.http.test.ts):
+
+- **It signs only a diff it displayed.** The page must contain the whole diff and its hash before the proposal counts as displayed; `decide` refuses otherwise. The signed `diffHash` is recomputed from the displayed diff, and the person must send back the hash they were shown. A diff that cannot be displayed whole is refused at submit.
+- **It shows the hash it is signing, the fixed violations, how many remain, before and after screenshots, and what was not verified.**
+- **Approve needs evidence.** At least one before and one after screenshot, each matching its recorded SHA-256, or approve is switched off and refused. Refuse and defer stay available. This is how the gate answers the limit in 6.3.
+- **One signed decision per proposal**, with a fresh 128-bit random nonce, `expiresAt` = `decidedAt` + a configured lifetime (default 10 minutes, at most 60), and an `approverId` fixed by the gate's configuration.
+- **A decision is self-checked** with `verifyApproval` before it is handed out.
+- **The agent can submit and poll but cannot decide.** Submitting needs a submit token; viewing and deciding need a different token that only the person has.
+- A timeout, an unreachable gate and a refused package all reach the loop as `timeout`. None is an approval.
 
 ---
 
@@ -391,4 +405,15 @@ The same tests run in step 4 against a real model on a real poisoned page. Wheth
 | Screenshot comparison | Per-pixel compare of full-page screenshots, per-channel tolerance, boxes of the changed nodes excluded, a size change counts as a difference. `maxLayoutDiffRatio` stays a config value, to be calibrated on the development set only. No value has been chosen or measured. | ADR-0006, `src/adapters/pixel-diff.ts` |
 | Claude API adapter and `usageUsdMicros` | Messages API with tool use, `tool_choice: auto`, cost from the token counts in `usage` times a per-model price table, rounded up to whole micro-USD. | ADR-0007, `src/adapters/claude-agent.ts`, `src/adapters/pricing.ts` |
 | Prompt wording | Fixed system messages in `src/prompt.ts`; the fencing rules in section 3.5 are unchanged. | ADR-0008 |
-| Gate service, key management, GitHub App | Still step 3. | |
+| Gate service | A local web page in its own process on loopback, with a pure handler. Signs only a displayed diff, needs verified evidence to approve. | ADR-0009, `src/gate/`, `src/adapters/gate-server.ts` |
+
+## 10. Decided in step 3
+
+| Item | Decision | Where |
+|---|---|---|
+| Keys | Ed25519, key id derived from the public key, private key only in the gate process, rotation and revocation by editing `gate.trustedKeys`. Approval lifetime at most 60 minutes. | ADR-0010, `src/gate/keys.ts`, `src/adapters/key-files.ts` |
+| GitHub App and the PR opener | Installation token for one repo with contents and pull requests write only, revoked after use. A fixed allow-list of four API calls. Base branch protection on the target repo is a required server-side backstop. | ADR-0011, `src/github/`, `src/adapters/github-app.ts`, `src/adapters/git-publisher.ts` |
+| Run id wiring and entry point | `reserveRunId` and `executeRun`. The `a11yproof` command checks only unless `--run` is given and refuses to start without repo, allow-list and both budget caps. | ADR-0012, `src/run.ts`, `src/cli/` |
+| Commit identity | Configurable, default unchanged, App bot identity recommended. | ADR-0011 |
+
+Contract changes in step 3, all additive: section 2.4 and 2.5 text on the opener's own checks and the run id; the new section 6.4. No code, denial code, stop reason, ledger entry or test of an earlier step changed.
