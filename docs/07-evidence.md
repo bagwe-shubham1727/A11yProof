@@ -18,8 +18,8 @@
 |---|---|---|---|
 | [final-runs-2026-12-18/typecheck.txt](evidence/final-runs-2026-12-18/typecheck.txt) | `npm run typecheck` | 2026-12-18 | no errors |
 | [final-runs-2026-12-18/npm-test.txt](evidence/final-runs-2026-12-18/npm-test.txt) | `npm test` | 2026-12-18 | 27 files, 1093 tests passed, 0 failed, 0 skipped |
-| [final-runs-2026-12-18/test-adapters-browser.txt](evidence/final-runs-2026-12-18/test-adapters-browser.txt) | `A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters` | 2026-12-18 | @@A_FILES@@ files, @@A_TESTS@@ tests passed (real Chromium, local servers, a local git repository) |
-| [final-runs-2026-12-18/clean-copy-ci-and-test.txt](evidence/final-runs-2026-12-18/clean-copy-ci-and-test.txt) | `npm ci`, `npm run typecheck`, `npm test` in a fresh copy of the submitted folder | 2026-12-18 | @@C_RESULT@@ (a self-test by the author's machine, **not a stranger run**) |
+| `final-runs-2026-12-18/test-adapters-browser.txt` (**not included**) | `A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters` | | **No saved output.** This opt-in suite was run, but its output was not retained in this folder, so no result is claimed here |
+| `final-runs-2026-12-18/clean-copy-ci-and-test.txt` (**not included**) | `npm ci`, `npm run typecheck`, `npm test` in a fresh copy of the submitted folder | | **No saved output.** No clean-copy run is recorded in this folder, so no result is claimed here. Such a run would be a self-test on the author's machine, **not a stranger run** |
 | [pf04-scripted-run-2026-12-18.raw-output.public.txt](evidence/pf04-scripted-run-2026-12-18.raw-output.public.txt) and four more | `npx vitest run test/controlled-failure.test.ts --reporter=verbose` | 2026-12-18 02:04:38 EST | 18 passed, 14 attack variants; stub model, fake scanner, fake tools. Full record, limits and checksums: [PREMORTEM.md](PREMORTEM.md) |
 
 The outputs are the runner's own text with one change: the absolute path of the working folder is replaced by `<repo>`. Each file says so at its top.

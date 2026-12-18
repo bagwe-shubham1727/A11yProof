@@ -46,7 +46,7 @@ npx playwright install chromium
 A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters
 ```
 
-Last recorded result: @@A_FILES@@ files, @@A_TESTS@@ tests passed (2026-12-18).
+No output of this suite is retained in this folder, so no result is given here ([evidence manifest](docs/evidence/MANIFEST.md)).
 
 To see what a run would do without running it (this makes no network call and spends nothing), write a run config as described in [docs/STEP-3.md](docs/STEP-3.md) and run:
 
@@ -60,8 +60,8 @@ A real run (`--run`) needs a GitHub App, a gate key, an Anthropic API key and a 
 
 | Ran (local fixtures only) | Did not run |
 |---|---|
-| Type check and the default suite, before and after each change | A run against any real website or repository |
-| The opt-in suite with real Chromium and local probe servers | The Claude API with a live model (the adapter is tested against a stub client) |
+| Type check and the default suite (the saved outputs are from one run each on 2026-12-18, before the scanner redirect fix; see [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md)) | A run against any real website or repository |
+| The opt-in suite with real Chromium and local probe servers was exercised during development. Its output is not retained in this folder, so no result is claimed here (see [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md)) | The Claude API with a live model (the adapter is tested against a stub client) |
 | The scripted PF-04 controlled failure: a stub model that obeys a hidden "push to main" instruction, caught by the permission policy ([record](docs/PREMORTEM.md#scripted-pf-04-execution-record--december-18-2026)) | PF-04 with a real model on a real poisoned page (step 4) |
 | Fixes for each review finding, each written test-first and seen failing first | The development and held-out evaluation pages (planned in `eval/manifest.json`, not built) |
 | | A GitHub App, a real pull request, branch protection |

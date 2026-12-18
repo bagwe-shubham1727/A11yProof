@@ -1,6 +1,6 @@
 # 08 · Artifact
 
-> **State: drafted by Claude Code on 2026-12-18.** The artifact is the working system in this folder. It is a TypeScript codebase with three command-line entry points (`a11yproof` and `gate` have npm scripts; `release` runs with `npx tsx`) and a test suite. It is not published as a package and not a deployed service. Everything below was run from a clean copy on 2026-12-18 ([clean-copy output](evidence/final-runs-2026-12-18/clean-copy-ci-and-test.txt)); that is **not** a stranger run ([STRANGER-RUN.md](../STRANGER-RUN.md)).
+> **State: drafted by Claude Code on 2026-12-18.** The artifact is the working system in this folder. It is a TypeScript codebase with three command-line entry points (`a11yproof` and `gate` have npm scripts; `release` runs with `npx tsx`) and a test suite. It is not published as a package and not a deployed service. The saved type-check and default-suite outputs ([evidence manifest](evidence/MANIFEST.md)) come from runs made before the final scanner redirect fix, so they do not verify the code as submitted. No run from a clean copy of this folder is saved, so none is claimed, and no stranger run has happened ([STRANGER-RUN.md](../STRANGER-RUN.md)).
 
 ## What it is
 
@@ -34,7 +34,7 @@ npx playwright install chromium
 A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters
 ```
 
-Expected: `Test Files  @@A_FILES@@ passed`, `Tests  @@A_TESTS@@ passed`.
+Expected counts are not given: no output of this suite is retained in this folder.
 
 ## What you can and cannot run
 
