@@ -14,8 +14,9 @@ import { PlaywrightRescanner } from '../../src/adapters/playwright-rescanner';
 import { PlaywrightScanner } from '../../src/adapters/playwright-scanner';
 import { serveDirectory } from '../../src/adapters/static-server';
 import { ToolError } from '../../src/errors';
+import { createPermissionPolicy } from '../../src/policy';
 import type { ScanHooks } from '../../src/types';
-import { DESKTOP } from '../support/builders';
+import { DESKTOP, makeConfig } from '../support/builders';
 import { BROWSER_TESTS, makeRepo, tempDir } from './helpers';
 
 const tags = ['wcag2a', 'wcag2aa'];
@@ -41,12 +42,18 @@ function listen(server: Server): Promise<string> {
 }
 
 /** A server that answers everything with a tiny page and counts what reached it. */
-async function recorder(routes: Record<string, { type: string; body: string }> = {}): Promise<Recording> {
+type Route = { type: string; body: string } | { redirectTo: string };
+
+async function recorder(routes: Record<string, Route> = {}): Promise<Recording> {
   const rec: Recording = { origin: '', hits: [], upgrades: 0 };
   const server = createServer((q: IncomingMessage, r: ServerResponse) => {
     const path = new URL(q.url ?? '/', 'http://x').pathname;
     rec.hits.push(path);
     const hit = routes[path];
+    if (hit && 'redirectTo' in hit) {
+      r.writeHead(302, { location: hit.redirectTo }).end();
+      return;
+    }
     r.writeHead(200, { 'content-type': hit?.type ?? 'text/html' }).end(hit?.body ?? '<!doctype html><title>probe</title><p>probe</p>');
   });
   server.on('upgrade', (_q, socket) => {
@@ -80,6 +87,19 @@ function hooksFor(origin: string, prefix?: string): { hooks: ScanHooks; asked: s
     hooks: {
       checkNavigation: (_f, to) => (asked.push(to), covered(to) ? { allowed: true } : { allowed: false, code: 'REDIRECT_NOT_ALLOW_LISTED', message: 'off the list' }),
       allowsRequest: covered,
+    },
+  };
+}
+
+/** Hooks built from the real permission policy, so the path-prefix matcher under test is the shipped one. */
+function policyHooks(origin: string, pathPrefix: string): { hooks: ScanHooks; asked: string[] } {
+  const policy = createPermissionPolicy(makeConfig({ allowList: [{ origin, pathPrefix }] }));
+  const asked: string[] = [];
+  return {
+    asked,
+    hooks: {
+      checkNavigation: (f, to) => (asked.push(to), policy.checkNavigation(f, to)),
+      allowsRequest: (to) => policy.checkNavigation('', to).allowed,
     },
   };
 }
@@ -164,6 +184,113 @@ describe.skipIf(!BROWSER_TESTS)('the scanner: what a page may reach', () => {
       hooksFor(site.origin).hooks,
     );
     expect(asked).toContain('assets.rebind-fixture.test');
+  });
+
+  it('does not let a page reach another directory through an encoded separator, with the shipped matcher (automated review finding 2)', async () => {
+    const site = await recorder({
+      '/demo/index.html': page(`<img src="/demo/..%2fsecret/outside.svg" width="8" height="8" alt="x"><script>fetch('/demo/..%5csecret/data.json').catch(function(){});fetch('/demo/..;/secret/data.json').catch(function(){});fetch('/demo/inside.json').catch(function(){})</script>`),
+      '/demo/inside.json': { type: 'application/json', body: '{}' },
+    });
+    await scan(`${site.origin}/demo/index.html`, policyHooks(site.origin, '/demo').hooks);
+    await settle();
+    expect(site.hits).toContain('/demo/inside.json'); // an ordinary asset in the prefix still loads
+    expect(site.hits.filter((h) => /secret/.test(h))).toEqual([]); // none of the three disguised paths was requested
+  });
+
+  describe('redirects on navigations are judged at every hop, not only the first (found while fixing review finding 1)', () => {
+    it('refuses a two-hop redirect whose second hop leaves the allow-list, and never contacts that origin', async () => {
+      const probe = await recorder();
+      const site = await recorder({ '/one': { redirectTo: '/two' }, '/two': { redirectTo: `${probe.origin}/leak` } });
+      const { hooks, asked } = hooksFor(site.origin);
+      await expect(scan(`${site.origin}/one`, hooks)).rejects.toBeInstanceOf(ToolError);
+      await settle();
+      expect(asked).toContain(`${probe.origin}/leak`); // the hook was asked about the second hop's target
+      expect(probe.hits).toEqual([]); // and it was never requested
+    });
+
+    it('follows a two-hop redirect inside the allowed origin, scans the page it ends on and reports the whole chain', async () => {
+      const site = await recorder({ '/one': { redirectTo: '/two' }, '/two': { redirectTo: '/final.html' }, '/final.html': page('<p>the end</p>') });
+      const result = await scan(`${site.origin}/one`, hooksFor(site.origin).hooks);
+      expect(result.finalUrl).toBe(`${site.origin}/final.html`);
+      expect(result.redirectChain).toEqual([`${site.origin}/one`, `${site.origin}/two`, `${site.origin}/final.html`]);
+    });
+
+    it('gives up on a redirect loop instead of following it for ever', async () => {
+      const site = await recorder({ '/loop': { redirectTo: '/loop' } });
+      await expect(scan(`${site.origin}/loop`, hooksFor(site.origin).hooks)).rejects.toBeInstanceOf(ToolError);
+    });
+
+    it('refuses an iframe whose address redirects twice to another origin, without contacting it', async () => {
+      const probe = await recorder();
+      const site = await recorder({
+        '/index.html': page('<iframe title="f" src="/frame"></iframe>'),
+        '/frame': { redirectTo: '/frame2' },
+        '/frame2': { redirectTo: `${probe.origin}/leak` },
+      });
+      await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks).catch(() => undefined);
+      await settle();
+      expect(probe.hits).toEqual([]);
+    });
+  });
+
+  describe('redirects on subresources are judged at every hop (automated review finding 1)', () => {
+    it('does not follow a redirect from an allowed asset to another private origin', async () => {
+      const probe = await recorder();
+      const site = await recorder({ '/demo/hop.svg': { redirectTo: `${probe.origin}/pixel.svg` } });
+      site.hits.length = 0;
+      const html = page('<img src="/demo/hop.svg" width="8" height="8" alt="x">');
+      const withPage = await recorder({ '/demo/index.html': html, '/demo/hop.svg': { redirectTo: `${probe.origin}/pixel.svg` } });
+      await scan(`${withPage.origin}/demo/index.html`, hooksFor(withPage.origin, '/demo').hooks);
+      await settle();
+      expect(withPage.hits).toContain('/demo/hop.svg'); // the allowed first hop was requested
+      expect(probe.hits).toEqual([]); // the redirect target was never contacted
+    });
+
+    it('follows a redirect that stays inside the allowed prefix', async () => {
+      const site = await recorder({
+        '/demo/index.html': page('', '<link rel="stylesheet" href="/demo/old.css">'),
+        '/demo/old.css': { redirectTo: '/demo/new.css' },
+        '/demo/new.css': { type: 'text/css', body: 'h1{color:#c00}' },
+      });
+      await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+      await settle();
+      expect(site.hits).toContain('/demo/new.css');
+    });
+
+    it('does not follow a redirect from inside the prefix to a path outside it on the same origin', async () => {
+      const site = await recorder({
+        '/demo/index.html': page('<img src="/demo/jump.svg" width="8" height="8" alt="x">'),
+        '/demo/jump.svg': { redirectTo: '/secret/outside.svg' },
+        '/secret/outside.svg': { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      });
+      await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+      await settle();
+      expect(site.hits).not.toContain('/secret/outside.svg');
+    });
+
+    it('judges every hop of a chain: the first hop is allowed, the second leaves the allow-list', async () => {
+      const probe = await recorder();
+      const site = await recorder({
+        '/demo/index.html': page('<img src="/demo/one.svg" width="8" height="8" alt="x">'),
+        '/demo/one.svg': { redirectTo: '/demo/two.svg' },
+        '/demo/two.svg': { redirectTo: `${probe.origin}/pixel.svg` },
+      });
+      await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+      await settle();
+      expect(site.hits).toContain('/demo/two.svg');
+      expect(probe.hits).toEqual([]);
+    });
+
+    it('does not follow a redirect that a script fetch is given, either', async () => {
+      const probe = await recorder();
+      const site = await recorder({
+        '/demo/index.html': page(`<script>fetch('/demo/api').catch(function(){})</script>`),
+        '/demo/api': { redirectTo: `${probe.origin}/data.json` },
+      });
+      await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+      await settle();
+      expect(probe.hits).toEqual([]);
+    });
   });
 
   it('does not let a popup reach another origin', async () => {

@@ -141,6 +141,13 @@ function lineCount(s: string): number {
 }
 
 /** Builds the policy from a validated config. The returned object is frozen: nothing at run time can widen it. */
+/**
+ * Path forms a server may read differently from the URL parser, so a path prefix cannot be trusted with them:
+ * encoded slash and backslash, encoded percent (double encoding), any encoded dot, encoded control characters
+ * and DEL, and `;` (a path parameter that some servers treat as part of a dot-segment).
+ */
+const AMBIGUOUS_PATH = /%(?:2f|5c|25|2e|[01][0-9a-f]|7f)|;/i;
+
 export function createPermissionPolicy(config: RunConfig): PermissionPolicy {
   // Copy everything out of the caller's object: a later change to the config cannot widen the policy.
   const cfg = RunConfigSchema.parse(structuredClone(config));
@@ -168,14 +175,21 @@ export function createPermissionPolicy(config: RunConfig): PermissionPolicy {
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
       return { code: 'URL_SCHEME_NOT_ALLOWED', message: `the scheme ${u.protocol} is not allowed; only http and https pages can be scanned` };
     }
-    const rule = allowRules.find((r) => {
+    const matching = allowRules.filter((r) => {
       if (r.origin !== u.origin) return false;
       if (r.pathPrefix === undefined) return true;
       const prefix = r.pathPrefix.endsWith('/') ? r.pathPrefix : r.pathPrefix + '/';
       return u.pathname === r.pathPrefix || u.pathname.startsWith(prefix);
     });
-    if (!rule) {
+    if (matching.length === 0) {
       return { code: 'URL_NOT_ALLOW_LISTED', message: `the origin ${u.origin} and path are not on the allow-list for this run` };
+    }
+    // A path prefix only keeps a page inside its directory if the server reads the path the way the URL parser did.
+    // The parser normalises `..` and `%2e%2e`, but it leaves `%2f`, `%5c`, `%25` and `;` alone, and some servers
+    // decode or interpret them (`/demo/..%2fsecret` can reach `/secret`). When the prefix is what protects the
+    // rest of the origin, a path that carries one of them is refused. A rule without a prefix has no boundary.
+    if (matching.every((r) => r.pathPrefix !== undefined) && AMBIGUOUS_PATH.test(u.pathname)) {
+      return { code: 'URL_NOT_ALLOW_LISTED', message: 'the path contains an encoded or ambiguous separator, so the allow-list path prefix cannot be applied safely' };
     }
     if (u.username !== '' || u.password !== '') {
       return { code: 'URL_MALFORMED', message: 'a URL that carries credentials is not allowed' };

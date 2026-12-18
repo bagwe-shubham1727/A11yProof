@@ -285,7 +285,7 @@ describe('guard: the scanner can ask whether the allow-list covers a request, wi
   it('hands the scanner an allowsRequest that follows the allow-list path prefix', async () => {
     const answers: Record<string, boolean | undefined> = {};
     const scanner = new FakeScanner((_req, hooks) => {
-      for (const u of [`${ORIGIN}/demo/site.css`, `${ORIGIN}/demo`, `${ORIGIN}/secret/data.json`, `${ORIGIN}/demo-evil/x`, `${ORIGIN}/demo/../secret/x`, 'https://evil.test/x']) {
+      for (const u of [`${ORIGIN}/demo/site.css`, `${ORIGIN}/demo`, `${ORIGIN}/secret/data.json`, `${ORIGIN}/demo-evil/x`, `${ORIGIN}/demo/../secret/x`, `${ORIGIN}/demo/..%2fsecret/x`, 'https://evil.test/x']) {
         answers[u] = hooks.allowsRequest?.(u);
       }
       return scanOfPage();
@@ -297,6 +297,7 @@ describe('guard: the scanner can ask whether the allow-list covers a request, wi
       [`${ORIGIN}/secret/data.json`]: false,
       [`${ORIGIN}/demo-evil/x`]: false,
       [`${ORIGIN}/demo/../secret/x`]: false,
+      [`${ORIGIN}/demo/..%2fsecret/x`]: false,
       'https://evil.test/x': false,
     });
   });

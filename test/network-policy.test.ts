@@ -222,6 +222,16 @@ describe('decideSubresource: the allow-list path prefix still applies to a priva
     expect(await decide(url)).toEqual({ allowed: true });
   });
 
+  it.each([
+    [`${ORIGIN}/demo/..%2fsecret/data.json`, 'an encoded slash'],
+    [`${ORIGIN}/demo/..%5csecret/data.json`, 'an encoded backslash'],
+    [`${ORIGIN}/demo/..;/secret/data.json`, 'a path parameter'],
+    [`${ORIGIN}/demo/%252e%252e/secret/data.json`, 'a double-encoded dot-segment'],
+    [`${ORIGIN}/demo/a%00b.css`, 'an encoded NUL'],
+  ])('refuses %s (%s): the prefix cannot be trusted when the path hides a separator', async (url) => {
+    expect((await decide(url)).allowed).toBe(false);
+  });
+
   it('applies a prefix that already ends with a slash the same way', async () => {
     expect(await decide(`${ORIGIN}/demo/x.css`, '/demo/')).toEqual({ allowed: true });
     expect(await decide(`${ORIGIN}/demo-evil/x.css`, '/demo/')).toMatchObject({ allowed: false });

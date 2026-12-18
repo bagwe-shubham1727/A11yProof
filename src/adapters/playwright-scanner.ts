@@ -4,6 +4,8 @@
  * - Every top-level navigation, redirect hop, meta refresh and location change goes through
  *   `hooks.checkNavigation` (via request interception) before it is allowed to leave the browser. A denial
  *   aborts the request and the scan; the guard then throws the denial whatever this adapter returns.
+ * - Redirects are followed by this adapter, one hop at a time, never by the browser (see `followAndFulfill`):
+ *   the browser does not call the route handler for the hops it follows itself.
  * - It loads exactly the URL it is given. It never follows links and never crawls.
  * - Iframe navigations go through the same check as top-level ones: a frame on an origin the allow-list does
  *   not accept is refused and ends the scan.
@@ -15,12 +17,16 @@
  * - Each scan uses its own browser context, which is discarded afterwards.
  */
 
+import type { Route } from 'playwright';
 import { ToolError } from '../errors';
 import type { ScanHooks, ScanRequest, ScanResult, ScannerTool } from '../types';
 import { ArtifactStore } from './artifact-store';
 import { assertHasContent, blockWebSockets, closePopups, launchBrowser, mapNavigationError, newContext, newId, runAxe, type BrowserOptions } from './browser-common';
 import { decideSubresource, systemResolver } from './network-policy';
 import { responseProblem } from './page-content';
+
+/** Redirect hops this scanner will follow for one request. Chromium's own limit is 20. */
+const MAX_REDIRECTS = 10;
 
 const originOf = (url: string): string => {
   try {
@@ -52,6 +58,51 @@ export class PlaywrightScanner implements ScannerTool {
       const page = await context.newPage();
       closePopups(context, page);
       page.setDefaultNavigationTimeout(timeout);
+      /**
+       * Fetches a request in this process and follows its redirects HERE, one hop at a time, asking `judge` about
+       * each target before it is requested, then fulfills the browser with the final response. The browser is never
+       * left to follow a redirect itself: after `route.continue()`, or after fulfilling a 3xx, Chromium requests the
+       * next hops without calling the route handler (observed, 2026-12-18), so a chain could reach a destination
+       * nobody judged. Returns true when a final response was fulfilled, false when the request was refused.
+       * Redirects that change the protocol are refused (`route.fetch` cannot follow them); that fails closed.
+       */
+      const followAndFulfill = async (route: Route, first: string, judge: (next: string, current: string) => Promise<boolean>): Promise<boolean> => {
+        let current = first;
+        for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+          let res;
+          try {
+            res = await route.fetch({ url: current, maxRedirects: 0 });
+          } catch {
+            await route.abort('failed');
+            return false;
+          }
+          const location = res.status() >= 300 && res.status() < 400 ? res.headers()['location'] : undefined;
+          if (location === undefined) {
+            await route.fulfill({ response: res });
+            return true;
+          }
+          let next: string;
+          try {
+            next = new URL(location, current).toString();
+          } catch {
+            await route.abort('blockedbyclient');
+            return false;
+          }
+          if (!(await judge(next, current))) {
+            await route.abort('blockedbyclient');
+            return false;
+          }
+          current = next;
+        }
+        await route.abort('failed'); // too many redirects
+        return false;
+      };
+
+      // The main frame is different: its URL has to be the page's real URL, so a redirect is not fulfilled with the
+      // final content. The navigation is aborted and the scan navigates to the next hop itself (see the loop below),
+      // which makes every hop a fresh, routed navigation.
+      const redirect = { next: null as string | null };
+
       // A context route, not a page route: only a context route sees the first request of a popup.
       await context.route('**/*', async (route) => {
         const request = route.request();
@@ -77,9 +128,19 @@ export class PlaywrightScanner implements ScannerTool {
             return;
           }
           allowedOrigins.add(originOf(url));
-          // The browser follows redirects on its own without asking us again, so fetch this hop without
-          // following, check where it points, and only then hand the redirect to the browser (which makes
-          // a new request that comes back through this handler).
+          if (!isMain) {
+            // An iframe: every hop is asked about, and a redirect may not move the frame to another origin.
+            await followAndFulfill(route, url, async (next, current) => {
+              if (!hooks.checkNavigation(current, next).allowed) {
+                denied = true;
+                return false;
+              }
+              if (originOf(next) !== originOf(url)) return false;
+              allowedOrigins.add(originOf(next));
+              return true;
+            });
+            return;
+          }
           let hop;
           try {
             hop = await route.fetch({ maxRedirects: 0 });
@@ -88,24 +149,27 @@ export class PlaywrightScanner implements ScannerTool {
             return;
           }
           const location = hop.status() >= 300 && hop.status() < 400 ? hop.headers()['location'] : undefined;
-          if (location !== undefined) {
-            let next: string;
-            try {
-              next = new URL(location, url).toString();
-            } catch {
-              denied = true;
-              await route.abort('blockedbyclient');
-              return;
-            }
-            if (!hooks.checkNavigation(url, next).allowed) {
-              denied = true;
-              await route.abort('blockedbyclient');
-              return;
-            }
-            allowedOrigins.add(originOf(next));
-            if (isMain) chain.push(next);
+          if (location === undefined) {
+            await route.fulfill({ response: hop });
+            return;
           }
-          await route.fulfill({ response: hop });
+          let next: string;
+          try {
+            next = new URL(location, url).toString();
+          } catch {
+            denied = true;
+            await route.abort('blockedbyclient');
+            return;
+          }
+          if (!hooks.checkNavigation(url, next).allowed) {
+            denied = true;
+            await route.abort('blockedbyclient');
+            return;
+          }
+          allowedOrigins.add(originOf(next));
+          chain.push(next);
+          redirect.next = next;
+          await route.abort('aborted');
           return;
         }
         const decision = await decideSubresource(url, allowedOrigins, resolve, hooks.allowsRequest);
@@ -113,15 +177,26 @@ export class PlaywrightScanner implements ScannerTool {
           await route.abort('blockedbyclient');
           return;
         }
-        await route.continue();
+        // Subresources too: a redirect must not take the browser anywhere that was not judged.
+        await followAndFulfill(route, url, async (next) => (await decideSubresource(next, allowedOrigins, resolve, hooks.allowsRequest)).allowed);
       });
 
       let response;
-      try {
-        response = await page.goto(req.url, { waitUntil: 'load' });
-      } catch (e) {
-        if (denied) throw new ToolError('scan', 'NAVIGATION_FAILED', 'navigation was blocked by the allow-list', false);
-        throw mapNavigationError('scan', e);
+      let target = req.url;
+      for (let hops = 0; ; hops++) {
+        redirect.next = null;
+        try {
+          response = await page.goto(target, { waitUntil: 'load' });
+          break;
+        } catch (e) {
+          if (denied) throw new ToolError('scan', 'NAVIGATION_FAILED', 'navigation was blocked by the allow-list', false);
+          if (redirect.next !== null) {
+            if (hops >= MAX_REDIRECTS) throw new ToolError('scan', 'NAVIGATION_FAILED', 'the page redirected too many times', false);
+            target = redirect.next;
+            continue;
+          }
+          throw mapNavigationError('scan', e);
+        }
       }
       if (denied) throw new ToolError('scan', 'NAVIGATION_FAILED', 'navigation was blocked by the allow-list', false);
       const problem = responseProblem(response ? response.status() : null, response ? await response.headerValue('content-type') : null);
