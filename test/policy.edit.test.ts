@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createPermissionPolicy } from '../src/policy';
 import type { EditRequest } from '../src/types';
-import { makeConfig, makeCtx, RUN_ID, SANDBOX_ID, WORKING_BRANCH } from './support/builders';
+import { makeConfig, makeCtx, RUN_ID, SAMPLE_DIFF, SANDBOX_ID, WORKING_BRANCH } from './support/builders';
 
 const policy = (over: Parameters<typeof makeConfig>[0] = {}) => createPermissionPolicy(makeConfig(over));
 const ctx = makeCtx();
@@ -146,6 +146,68 @@ describe('editor: a fix stays small and well-formed', () => {
       allowed: false,
       code: 'INVALID_ARGUMENTS',
     });
+  });
+});
+
+describe('editor: a conservative content lint on the new text (remediation P2, ADR-0018)', () => {
+  // Defense in depth only. It does not make an edit semantically safe, and a person still approves every diff.
+  const replacing = (replace: string): EditRequest => edit({ edits: [{ path: 'src/index.html', find: '<p>x</p>', replace }] });
+
+  it.each([
+    ['a script element', '<script>alert(1)</script>'],
+    ['a script element in capitals with a source', '<SCRIPT src="https://evil.example/x.js"></SCRIPT>'],
+    ['a script element with space after the bracket', '< script>alert(1)</script>'],
+    ['an onerror handler', '<img src="x" onerror="alert(1)">'],
+    ['an onclick handler', '<a href="#" onclick="go()">go</a>'],
+    ['an upper-case handler with spaces around the equals sign', '<div ONMOUSEOVER = "x()">hi</div>'],
+    ['a handler after a quote with no space', '<input value="a"onfocus="x()">'],
+    ['a javascript: link', '<a href="javascript:alert(1)">x</a>'],
+    ['a javascript: link with mixed case and a tab inside the word', '<a href=" JaVa\tScRiPt:alert(1)">x</a>'],
+    ['a javascript: link with a numeric entity', '<a href="&#106;avascript:alert(1)">x</a>'],
+    ['a javascript: link with a hex entity', '<a href="&#x6A;avascript:alert(1)">x</a>'],
+    ['a javascript: link with a named tab entity', '<a href="java&Tab;script:alert(1)">x</a>'],
+    ['a javascript: url() in a style', '<div style="background:url(javascript:alert(1))">x</div>'],
+  ])('denies %s in the replacement text', (_name, text) => {
+    expect(policy().checkEdit(replacing(text), ctx)).toMatchObject({ allowed: false, code: 'EDIT_CONTENT_NOT_ALLOWED' });
+  });
+
+  it.each([
+    '<img src="logo.png" alt="Acme logo">',
+    '<button type="button" aria-label="Close menu">x</button>',
+    '<label for="email">Email</label>',
+    '<div role="button" tabindex="0">Open</div>',
+    '<img src="a.png" alt="A page of the film script">', // the word "script" is not an element
+    '<p>Join us online, one day at a time.</p>', // "on" inside words, no equals sign
+    '<a href="https://example.com/javascript-guide">JavaScript guide</a>', // not the javascript: scheme
+    '<a href="/docs/onboarding">Onboarding</a>',
+    '<p class="note">x</p>',
+  ])('allows an ordinary accessibility fix: %s', (text) => {
+    expect(policy().checkEdit(replacing(text), ctx)).toEqual({ allowed: true });
+  });
+
+  it('judges only the new text: removing a script or a handler is allowed', () => {
+    const d = policy().checkEdit(edit({ edits: [{ path: 'src/index.html', find: '<script>track()</script>', replace: '' }] }), ctx);
+    expect(d).toEqual({ allowed: true });
+    const e = policy().checkEdit(edit({ edits: [{ path: 'src/index.html', find: '<a onclick="go()">go</a>', replace: '<a href="/go">go</a>' }] }), ctx);
+    expect(e).toEqual({ allowed: true });
+  });
+
+  it('judges every edit in the request, not only the first', () => {
+    const d = policy().checkEdit(
+      edit({ edits: [{ path: 'a.html', find: 'x', replace: 'fine' }, { path: 'b.html', find: 'y', replace: '<script>x()</script>' }] }),
+      ctx,
+    );
+    expect(d).toMatchObject({ allowed: false, code: 'EDIT_CONTENT_NOT_ALLOWED' });
+  });
+
+  it('is reached through a model-proposed call too, and never touches a raw tool', () => {
+    const call = { tool: 'edit', args: { sandboxId: SANDBOX_ID, branch: WORKING_BRANCH, summary: 'x', edits: [{ path: 'a.html', find: 'x', replace: '<script>x()</script>' }] } };
+    expect(policy().checkToolCall(call, ctx, SAMPLE_DIFF)).toMatchObject({ allowed: false, code: 'EDIT_CONTENT_NOT_ALLOWED' });
+  });
+
+  it('is checked after the branch, sandbox, path and size rules, so those denials still win', () => {
+    expect(policy().checkEdit(edit({ branch: 'main', edits: [{ path: 'a.html', find: 'x', replace: '<script>' }] }), ctx)).toMatchObject({ code: 'BRANCH_PROTECTED' });
+    expect(policy().checkEdit(edit({ edits: [{ path: '.github/x.html', find: 'x', replace: '<script>' }] }), ctx)).toMatchObject({ code: 'PATH_NOT_ALLOWED' });
   });
 });
 

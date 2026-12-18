@@ -49,6 +49,16 @@ describe('RunConfigSchema', () => {
     expect(RunConfigSchema.safeParse({ ...c, sandbox: { ...c.sandbox, branchPrefix } }).success).toBe(false);
   });
 
+  it.each([1, 1.0, 1.0001])('rejects a layout tolerance of %s, because 1 would switch the layout check off', (maxLayoutDiffRatio) => {
+    const c = makeConfig();
+    expect(RunConfigSchema.safeParse({ ...c, verification: { ...c.verification, maxLayoutDiffRatio } }).success).toBe(false);
+  });
+
+  it.each([0, 0.0005, 0.5, 0.999])('still accepts a layout tolerance of %s', (maxLayoutDiffRatio) => {
+    const c = makeConfig();
+    expect(RunConfigSchema.safeParse({ ...c, verification: { ...c.verification, maxLayoutDiffRatio } }).success).toBe(true);
+  });
+
   it('rejects a layout tolerance outside 0..1', () => {
     const c = makeConfig();
     expect(RunConfigSchema.safeParse({ ...c, verification: { ...c.verification, maxLayoutDiffRatio: 1.5 } }).success).toBe(false);

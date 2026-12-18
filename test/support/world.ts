@@ -141,3 +141,33 @@ export function priorRefusal(o: {
     decidedAt: '2026-12-01T10:00:00.000Z',
   };
 }
+
+/** What an earlier run left behind when a person approved and the pull request was opened: the approval, then `pr_opened`. */
+export function priorOpenedProposal(o: {
+  violationKeys: string[];
+  repo?: RepoRef;
+  proposalId?: string;
+  prNumber?: number;
+  runId?: string;
+}): NewLedgerEntry[] {
+  const repo = o.repo ?? REPO;
+  const proposalId = o.proposalId ?? 'proposal_prev';
+  const runId = o.runId ?? 'run_prev';
+  const prNumber = o.prNumber ?? 7;
+  const diffHash = oracleHashDiff(`diff opened as ${proposalId}\n`);
+  return [
+    {
+      type: 'human_decision', runId, proposalId, repo, decision: 'approve', diffHash, violationKeys: o.violationKeys,
+      approverId: 'shubham', nonce: `nonce_${proposalId}`, keyId: 'gate-key-1', signature: 'c2ln', decidedAt: '2026-12-01T10:00:00.000Z',
+    },
+    { type: 'pr_opened', runId, proposalId, prNumber, prUrl: `https://github.com/${repo.owner}/${repo.name}/pull/${prNumber}`, diffHash, approvalNonce: `nonce_${proposalId}` },
+  ];
+}
+
+/** A person's explicit release of the block on the violations of an opened proposal. */
+export function priorRelease(o: { violationKeys: string[]; proposalId?: string; repo?: RepoRef }): NewLedgerEntry {
+  return {
+    type: 'proposal_released', runId: 'release_prev', proposalId: o.proposalId ?? 'proposal_prev', repo: o.repo ?? REPO,
+    violationKeys: o.violationKeys, releasedBy: 'shubham', reason: 'the maintainers closed the pull request unmerged',
+  };
+}

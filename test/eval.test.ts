@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   authorizeEvalRun,
+  checkLayoutCalibration,
   computeEvalMetrics,
   FILM_TARGETS,
   judgeEval,
@@ -232,5 +233,42 @@ describe('the held-out set is sealed', () => {
 
   it('says why a held-out run for development is refused', () => {
     expect(authorizeEvalRun({ set: 'heldout', purpose: 'development' }).reason).toMatch(/sealed|held-out/i);
+  });
+});
+
+describe('the layout tolerance is calibrated on the development set, then frozen before the held-out set runs (remediation, ADR-0018)', () => {
+  const calibration = {
+    set: 'dev',
+    maxLayoutDiffRatio: 0.004,
+    frozenAt: '2026-12-20T10:00:00.000Z',
+    evidence: 'eval/calibration/dev-layout-diffs.json',
+    pagesMeasured: 9,
+  } as const;
+
+  it('accepts a record made on the dev set whose value is the one the run is configured with', () => {
+    expect(checkLayoutCalibration(calibration, 0.004)).toEqual({ ok: true });
+  });
+
+  it('refuses a missing record: nobody chose the value', () => {
+    expect(checkLayoutCalibration(null, 0.004)).toMatchObject({ ok: false });
+    expect(checkLayoutCalibration(undefined, 0.004)).toMatchObject({ ok: false });
+  });
+
+  it('refuses a value that differs from the configured one, so it cannot be tuned after the freeze', () => {
+    expect(checkLayoutCalibration(calibration, 0.005)).toMatchObject({ ok: false, reason: expect.stringMatching(/differs|frozen/i) });
+  });
+
+  it.each([
+    ['a value of 1', { maxLayoutDiffRatio: 1 }],
+    ['a negative value', { maxLayoutDiffRatio: -0.1 }],
+    ['a value that is not a number', { maxLayoutDiffRatio: Number.NaN }],
+    ['a record measured on the held-out set', { set: 'heldout' }],
+    ['no evidence reference', { evidence: '  ' }],
+    ['no pages measured', { pagesMeasured: 0 }],
+    ['a freeze time that is not a time', { frozenAt: 'yesterday' }],
+  ])('refuses %s', (_name, over) => {
+    const c = { ...calibration, ...over } as never;
+    const configured = (over as { maxLayoutDiffRatio?: number }).maxLayoutDiffRatio ?? 0.004;
+    expect(checkLayoutCalibration(c, configured)).toMatchObject({ ok: false });
   });
 });

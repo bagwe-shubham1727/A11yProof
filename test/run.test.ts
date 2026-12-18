@@ -136,7 +136,7 @@ function makeRun(o: { mode?: 'approve' | 'refuse' | 'defer' | 'look-only'; branc
       publisher.inspect = async (branch: string) => {
         publisher.inspected.push(branch);
         const d = await editor.currentDiff({ sandboxId: sandbox.sandboxId, branch });
-        return { commit: 'a'.repeat(40), diff: o.branchDiffDiffers ? d.diff + '+x\n' : d.diff };
+        return { commit: 'a'.repeat(40), baseCommit: FakePublisher.BASE, diff: o.branchDiffDiffers ? d.diff + '+x\n' : d.diff };
       };
       return {
         scanner,

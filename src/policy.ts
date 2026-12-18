@@ -12,6 +12,7 @@
 
 import { z } from 'zod';
 import { verifyApproval } from './approval';
+import { contentLintProblem } from './content-lint';
 import { PolicyDeniedError } from './errors';
 import { RunConfigSchema, ViewportSchema } from './schemas';
 import type {
@@ -253,6 +254,10 @@ export function createPermissionPolicy(config: RunConfig): PermissionPolicy {
     if (lines > maxChangedLinesPerFix) {
       return deny('EDIT_TOO_LARGE', `a fix may change at most ${maxChangedLinesPerFix} lines`);
     }
+    for (const e of req.edits) {
+      const problem = contentLintProblem(e.replace);
+      if (problem) return deny('EDIT_CONTENT_NOT_ALLOWED', `the new text is not allowed: ${problem}`);
+    }
     return ALLOW;
   }
 
@@ -390,6 +395,8 @@ export function guardTools(raw: RawTools, policy: PermissionPolicy, ctx: () => P
         if (!d.allowed) hookDenial ??= d;
         return d;
       },
+      // A question, not an event: nothing is recorded, so a page asking for an outside path is not a denial.
+      allowsRequest: (to) => policy.checkNavigation('', to).allowed,
     };
     let result;
     try {

@@ -3,13 +3,13 @@
  * The schema part is real today and passes. The helpers (violationKey, findRefusal, consumedNonces) are red.
  */
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { consumedNonces, findRefusal, violationKey } from '../src/ledger';
+import { consumedNonces, findOpenProposal, findRefusal, violationKey } from '../src/ledger';
 import { LedgerEntrySchema, type NewLedgerEntry } from '../src/schemas';
 import type { Ledger, LedgerEntry } from '../src/types';
 import { REPO, V1, V2 } from './support/builders';
 import { InMemoryLedger } from './support/fakes';
 import { oracleHashDiff } from './support/oracle';
-import { priorRefusal } from './support/world';
+import { priorOpenedProposal, priorRefusal, priorRelease } from './support/world';
 
 const H1 = oracleHashDiff('diff one\n');
 const base = { schemaVersion: 1, seq: 0, ts: '2026-12-10T12:00:00.000Z', runId: 'run_0001' } as const;
@@ -33,6 +33,8 @@ const SAMPLES: Record<string, unknown> = {
   human_decision: { ...base, type: 'human_decision', proposalId: 'p1', repo: REPO, decision: 'refuse', diffHash: dh, violationKeys: ['vk_1'], approverId: 'shubham', nonce: 'n', keyId: 'k', signature: 'c2ln', decidedAt: '2026-12-10T12:00:00.000Z' },
   approval_rejected: { ...base, type: 'approval_rejected', proposalId: 'p1', reason: 'DIFF_MISMATCH' },
   pr_opened: { ...base, type: 'pr_opened', proposalId: 'p1', prNumber: 7, prUrl: 'https://github.com/acme/site/pull/7', diffHash: dh, approvalNonce: 'n' },
+  run_aborted: { ...base, type: 'run_aborted', errorName: 'TypeError', message: 'cannot read properties of undefined', stepsUsed: 2, usdMicrosUsed: 100_000 },
+  proposal_released: { ...base, type: 'proposal_released', proposalId: 'p1', repo: REPO, violationKeys: ['vk_1'], releasedBy: 'shubham', reason: 'the pull request was closed unmerged' },
   run_stopped: { ...base, type: 'run_stopped', reason: { kind: 'refusal', cause: 'human_refused' }, stepsUsed: 2, usdMicrosUsed: 100_000 },
 };
 
@@ -199,5 +201,72 @@ describe('consumedNonces', () => {
 
   it('is empty for an empty ledger', () => {
     expect(consumedNonces([]).size).toBe(0);
+  });
+});
+
+describe('findOpenProposal: a violation already in an opened pull request is not proposed again (remediation A4)', () => {
+  it('finds the proposal by violation key and says which pull request it is', async () => {
+    const entries = await ledgerWith(priorOpenedProposal({ violationKeys: [V1.key, V2.key], proposalId: 'proposal_a', prNumber: 12, runId: 'run_a' }));
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V2.key })).toMatchObject({
+      proposalId: 'proposal_a', runId: 'run_a', prNumber: 12, prUrl: 'https://github.com/acme/site/pull/12', violationKeys: [V1.key, V2.key],
+    });
+  });
+
+  it('finds nothing for a violation that is in no opened proposal', async () => {
+    const entries = await ledgerWith(priorOpenedProposal({ violationKeys: [V1.key] }));
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V2.key })).toBeNull();
+    expect(findOpenProposal([], { repo: REPO, violationKey: V1.key })).toBeNull();
+  });
+
+  it('does not block on an approval whose pull request was never opened', async () => {
+    const [approval] = priorOpenedProposal({ violationKeys: [V1.key] });
+    const entries = await ledgerWith([approval!]);
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toBeNull();
+  });
+
+  it('does not block on a pull request that belongs to a different proposal id', async () => {
+    const [approval] = priorOpenedProposal({ violationKeys: [V1.key], proposalId: 'p_one' });
+    const [, opened] = priorOpenedProposal({ violationKeys: [V2.key], proposalId: 'p_two' });
+    const entries = await ledgerWith([approval!, opened!]);
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toBeNull();
+  });
+
+  it('does not treat a refusal or a deferral as an opened proposal', async () => {
+    const entries = await ledgerWith([priorRefusal({ violationKeys: [V1.key] }), priorRefusal({ violationKeys: [V1.key], decision: 'defer' })]);
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toBeNull();
+  });
+
+  it('does not let an opened proposal in another repo block this one', async () => {
+    const entries = await ledgerWith(priorOpenedProposal({ violationKeys: [V1.key], repo: { owner: 'acme', name: 'other-site' } }));
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toBeNull();
+  });
+
+  it('stays blocked when the pull request is closed or merged, because the ledger cannot see that', async () => {
+    // There is deliberately no entry for "closed" or "merged": only a person's explicit release lifts the block.
+    const entries = await ledgerWith(priorOpenedProposal({ violationKeys: [V1.key] }));
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).not.toBeNull();
+  });
+
+  it('is lifted by an explicit release of that proposal, for the keys the release names', async () => {
+    const entries = await ledgerWith([...priorOpenedProposal({ violationKeys: [V1.key, V2.key] }), priorRelease({ violationKeys: [V1.key] })]);
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toBeNull();
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V2.key })).not.toBeNull(); // not named in the release
+  });
+
+  it('is not lifted by a release of another proposal or of the same proposal in another repo', async () => {
+    const opened = priorOpenedProposal({ violationKeys: [V1.key], proposalId: 'p_one' });
+    const wrongProposal = await ledgerWith([...opened, priorRelease({ violationKeys: [V1.key], proposalId: 'p_other' })]);
+    expect(findOpenProposal(wrongProposal, { repo: REPO, violationKey: V1.key })).not.toBeNull();
+    const wrongRepo = await ledgerWith([...opened, priorRelease({ violationKeys: [V1.key], proposalId: 'p_one', repo: { owner: 'acme', name: 'other-site' } })]);
+    expect(findOpenProposal(wrongRepo, { repo: REPO, violationKey: V1.key })).not.toBeNull();
+  });
+
+  it('blocks again when a released violation is proposed and opened a second time', async () => {
+    const entries = await ledgerWith([
+      ...priorOpenedProposal({ violationKeys: [V1.key], proposalId: 'p_one' }),
+      priorRelease({ violationKeys: [V1.key], proposalId: 'p_one' }),
+      ...priorOpenedProposal({ violationKeys: [V1.key], proposalId: 'p_two', prNumber: 9 }),
+    ]);
+    expect(findOpenProposal(entries, { repo: REPO, violationKey: V1.key })).toMatchObject({ proposalId: 'p_two', prNumber: 9 });
   });
 });

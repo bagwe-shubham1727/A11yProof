@@ -19,8 +19,8 @@ export function judgeFix(
 ): FixVerdict {
   if (pairs.length === 0) throw new RangeError('judgeFix needs at least one page and viewport pair');
   const max = config.maxLayoutDiffRatio;
-  if (typeof max !== 'number' || !(max >= 0 && max <= 1)) {
-    throw new RangeError('maxLayoutDiffRatio must be a number from 0 to 1');
+  if (typeof max !== 'number' || !(max >= 0 && max < 1)) {
+    throw new RangeError('maxLayoutDiffRatio must be a number from 0 up to, but not including, 1');
   }
 
   const failures = new Set<FixFailure>();

@@ -155,3 +155,36 @@ export function authorizeEvalRun(req: EvalRunRequest): { readonly allowed: boole
   }
   return { allowed: false, reason: 'The development set is for development runs. The final evaluation uses the held-out set.' };
 }
+
+/**
+ * The record of how `maxLayoutDiffRatio` was chosen. No value has been chosen or measured yet. The value is
+ * calibrated on the DEVELOPMENT set only, written down with a reference to the evidence, and frozen before the
+ * held-out set is run. The step 4 evaluation harness, which does not exist yet, is required to call
+ * `checkLayoutCalibration` before a held-out run; nothing calls it today (ADR-0018).
+ */
+export interface LayoutCalibration {
+  readonly set: 'dev' | 'heldout';
+  readonly maxLayoutDiffRatio: number;
+  /** When the value was frozen, as an ISO time. */
+  readonly frozenAt: string;
+  /** Where the development-set measurements that support the value are saved. */
+  readonly evidence: string;
+  readonly pagesMeasured: number;
+}
+
+/** Is there a usable, frozen, development-set calibration that matches the configured value? */
+export function checkLayoutCalibration(
+  calibration: LayoutCalibration | null | undefined,
+  configuredRatio: number,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const no = (reason: string) => ({ ok: false, reason }) as const;
+  if (!calibration) return no('no layout calibration is recorded, so nobody has chosen the tolerance');
+  if (calibration.set !== 'dev') return no('the tolerance must be calibrated on the development set, never the held-out set');
+  const v = calibration.maxLayoutDiffRatio;
+  if (typeof v !== 'number' || !(v >= 0 && v < 1)) return no('the calibrated tolerance must be at least 0 and below 1');
+  if (v !== configuredRatio) return no('the configured tolerance differs from the frozen calibrated value');
+  if (Number.isNaN(Date.parse(calibration.frozenAt))) return no('the calibration has no valid freeze time');
+  if (calibration.evidence.trim().length === 0) return no('the calibration does not say where its evidence is');
+  if (!Number.isInteger(calibration.pagesMeasured) || calibration.pagesMeasured < 1) return no('the calibration measured no pages');
+  return { ok: true };
+}

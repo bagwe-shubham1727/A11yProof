@@ -173,7 +173,7 @@ Cost: `usageUsdMicros` = input, output, cache-write (1.25x input, an overestimat
 
 ## ADR-0008: Prompt wording, and what the loop does with the unexpected
 
-**Status:** accepted, 2026-12-10 (build step 2)
+**Status:** accepted, 2026-12-10 (build step 2). The "unexpected exceptions are not hidden" bullet is partly superseded by ADR-0017 (2026-12-18): such a run now ends with a `run_aborted` entry.
 
 ### Decision
 
@@ -316,3 +316,124 @@ The `a11yproof` entry point (`src/cli/a11yproof.ts`):
 ### Consequences
 
 - The wiring is tested end to end with fakes (and the real gate service and real opener) in `test/run.test.ts`. Nothing in this step has been run against a real site, repository or model.
+
+---
+
+# Remediation after step 3 (2026-12-18)
+
+ADR-0013 to ADR-0018 were written **after** steps 1 to 3 were built and merged, in response to the premortem in [PREMORTEM.md](PREMORTEM.md). They are not pre-implementation decisions. Each was implemented test-first on local fixtures only; nothing has been run against a real site, repository or model.
+
+## ADR-0013: Browser network rules: origin-aware subresources, frames, popups, WebSockets
+
+**Status:** accepted, 2026-12-18 (remediation of premortem finding A1)
+
+### Context
+
+`isPrivateHost` in `src/adapters/browser-common.ts` blocked every non-top-level request to a private literal. Reading it, then running a verbatim copy in Node, showed: IPv4-mapped IPv6, NAT64, 6to4, `fe90::` and `febf::`, carrier-grade NAT, `192.0.0.0/24`, `198.18.0.0/15`, `localhost.` and `metadata.google.internal` all got through, and ordinary public names starting `fc` or `fd` were blocked. A page served from an allow-listed `localhost` or `127.0.0.1` had its own stylesheet and images blocked in the baseline scan but not in the re-scan (observed in a browser test), which would turn every such page into a spurious layout failure. Routing was page-level, and a popup's request reached a local probe server (observed). Iframe navigations never reached `checkNavigation`. WebSockets are not seen by `route`; the current scanner happened to block them only as a side effect of fulfilling the main document, and the re-scanner did not.
+
+### Decision
+
+- `src/adapters/network-policy.ts` (pure): `isPrivateAddress` (Node's `isIP` and `BlockList`, with IPv4 carried inside IPv6 judged as that IPv4), `isPrivateHostname` (trailing dots, `*.localhost`, `.local`, `.localdomain`, `.internal`, `.home.arpa`, single labels), `decideSubresource` (origin-aware; optional resolver; fail closed on a failed or empty lookup), `systemResolver`.
+- A request to the scanned page's origin, or to an origin the allow-list accepted during the scan, is allowed even if private, **but only at URLs the allow-list covers** (amended 2026-12-18 after review finding R-02: the first version allowed any path of that origin). The scanner asks the guard through the optional `ScanHooks.allowsRequest`, which uses the same matcher as navigation and records nothing; without it, or if it throws, the exception is not granted. A public allow-listed origin's own assets are not narrowed by the prefix. Any other private destination is refused. Origins the scan may load from are collected as navigations are accepted.
+- Both adapters use a **context-level** route, close any popup that has an opener (pages with no opener are left alone because axe-core opens its own helper page; a regression test caught this), refuse requests from any page other than the scanned one, and call `context.routeWebSocket` to close every WebSocket.
+- Iframe navigations go through `hooks.checkNavigation` and the same redirect-hop check as top-level ones. A frame on a non-accepted origin ends the scan, like any off-list navigation.
+- `isPrivateHost` is removed so two classifiers cannot diverge.
+
+### Consequences
+
+- **DNS rebinding is not solved.** The name is resolved in Node and again by Chromium. Closing it needs control of the browser's egress (a proxy, a network namespace or a container). Not built. WebRTC is not intercepted. A `noopener` window is not closed but cannot make a request. These stay listed as limits (CONTRACT section 8).
+- A page that embeds a third-party iframe now ends the scan with a denial instead of loading it. That is stricter and deliberate; the evaluation uses synthetic local pages.
+- **Not fixed (review finding R-01):** navigation requests (the top-level page, redirect hops, iframe documents) are fetched by the Node process and the resolved address of an allow-listed name is not checked, so a name whose DNS points at a private address is fetched from the scanner's machine. Public egress is also unrestricted. See CONTRACT section 3.1.
+- Tests: `test/network-policy.test.ts` (default suite), `test/adapters/browser-isolation.test.ts` (opt-in, real Chromium and local probe servers).
+
+## ADR-0014: A blank, empty or non-HTML page is a tool failure, never a clean scan
+
+**Status:** accepted, 2026-12-18 (premortem finding A3)
+
+### Context
+
+Both adapters rejected only HTTP 400 and above, and skipped the check when `page.goto` returned `null`. A 200 response with an empty body, hidden-only text, JSON or plain text had no axe violations, so the baseline scan could end the run `clean_rescan` before any model call (observed: the scan resolved instead of failing). After a fix, a blank page usually differs from the baseline screenshot, but that guard is only as good as `maxLayoutDiffRatio`, which has no value yet.
+
+### Decision
+
+`src/adapters/page-content.ts` (pure): `responseProblem(status, contentType)` and `contentProblem(snapshot)`. Both adapters map a problem to `NAVIGATION_FAILED`, a code that already exists, so no contract type changes. The content check runs after load, fonts and network-idle, so script-drawn content counts, and hidden text does not.
+
+### Consequences
+
+- A fix that empties the page is discarded as an unproved fix (rule 1 of CONTRACT section 1) instead of passing.
+- A soft 404 with real markup and text still passes. Only the gate's screenshots show it.
+- Tests: `test/page-content.test.ts`; `test/adapters/browser-pages.test.ts` (opt-in, real pages).
+
+## ADR-0015: A violation in an opened pull request is not proposed again until a person releases it
+
+**Status:** accepted, 2026-12-18 (premortem findings A4 and D2). Decision 1 of the author's approval.
+
+### Context
+
+The eligible set removed only refused and abandoned violations. The opener's duplicate check looks for an open PR on the same branch, and every run has its own branch, so a later run could re-fix and re-propose a violation that already had an open PR.
+
+### Decision
+
+`findOpenProposal` (`src/ledger.ts`) joins an approving `human_decision` (which carries the proposal id and violation keys) with the `pr_opened` entry of the same run and proposal, and blocks those keys. The block **does not lift when the pull request is merged or closed**; only a new `proposal_released` ledger entry does (proposal id, violation keys, who, why). `releaseProposal` (`src/release.ts`) writes it, `src/cli/release.ts` runs it, and no model-reachable tool does. No new endpoint is called.
+
+### Consequences
+
+- **The release is not signed.** It has the ledger file's trust (ADR-0004). A signed release would need a new decision kind at the gate; not built.
+- A closed-unmerged or regressed fix is never re-proposed until a person releases it. Deliberate: nothing silently re-opens.
+- Concurrent runs on one repository can still both propose a violation, because both read the ledger before either opens a PR.
+- The existing nonce-replay loop test needed one added step (a release between the two runs) because a second run no longer reaches the gate for the same violation. Its assertions are unchanged.
+
+## ADR-0016: The base branch must be where the sandbox was cut from when the PR opens
+
+**Status:** accepted, 2026-12-18 (premortem finding A5)
+
+### Context
+
+`inspect` diffs against the clone-time base commit and nothing checked the remote base before pushing. GitHub diffs a pull request against the merge base, so a moved base does not break the approval binding. The risks are a conflicting or outdated fix, and that the re-scan proved the fix against a base that no longer exists (ADR-0002).
+
+### Decision
+
+`BranchSnapshot` carries `baseCommit`. `BranchPublisher.remoteBaseHead` runs `git ls-remote --heads` for the base branch, read-only, with the same token header as the push. The opener calls it after opening the token session and before anything is pushed, and refuses with the new tool error `BASE_MOVED` if the tip differs. An unreadable base is `PUSH_FAILED`, also before any push. The approval nonce is untouched in both cases. The signed approval payload is **not** changed.
+
+### Consequences
+
+- Stays inside ADR-0011's four-endpoint API allow-list (git transport, not the API).
+- A short gap remains between the check and `createPullRequest`.
+- Tests: `test/github.opener.test.ts` (fakes); `test/adapters/git-publisher.test.ts` (opt-in, local bare repository).
+
+## ADR-0017: `run_aborted`: an unexpected exception is recorded, then rethrown
+
+**Status:** accepted, 2026-12-18 (premortem finding A2). Decision 2 of the author's approval. Partly supersedes ADR-0008.
+
+### Context
+
+CONTRACT section 1 said `run_stopped` is "always last, exactly once" while section 2.6 and ADR-0008 accepted that an unexpected exception leaves the ledger without it. Adding a fourth stop reason is ruled out by `CLAUDE.md` ("stop only on a clean re-scan, an exhausted budget or a refusal") and by the test that `StopReason` has exactly three kinds.
+
+### Decision
+
+A separate ledger entry, `run_aborted` (error name, message clipped to 500 characters, steps and dollars used). `runLoop` is a thin wrapper around the old body: if the body throws after the run has an id and has not written `run_stopped`, the wrapper appends `run_aborted` and rethrows **the same error object**. If that append fails, the original error still propagates. Nothing is written for an invalid config. `StopReason` is unchanged.
+
+### Consequences
+
+- Section 1 now reads "last, exactly once, on every normal end", and section 2.6 describes the new behavior.
+- The entry carries the loop's own error text. A message that quotes untrusted text is clipped but not filtered.
+- Tests: `test/loop.test.ts` ("an unexpected exception is recorded in the ledger, then propagates"), `test/ledger.test.ts` (the sample for the new entry type).
+
+## ADR-0018: A conservative content lint, and a layout tolerance that cannot be switched off
+
+**Status:** accepted, 2026-12-18 (premortem finding P2 and `maxLayoutDiffRatio`). Decision 3 of the author's approval, with its conditions.
+
+### Context
+
+The policy judged the structure of an edit (branch, sandbox, path, extension, size) and never its content, so a prompt-injected or confused model could write a script element, an inline handler or a `javascript:` link through an allowed edit. The schema allowed `maxLayoutDiffRatio` up to 1, which makes every pixel change pass.
+
+### Decision
+
+- `src/content-lint.ts` refuses a replacement that adds a `<script` element, an `on…=` attribute, or a `javascript:` URL, seeing through case, whitespace and control characters inside the scheme, numeric references and `&Tab;`, `&NewLine;`, `&colon;`. Denial code `EDIT_CONTENT_NOT_ALLOWED`, checked after the size rules. Only the new text is judged.
+- **This is defense in depth, not a safety property.** It over-refuses (for example an attribute named `online=`) and misses everything semantic. Human approval of the exact diff stays mandatory.
+- `maxLayoutDiffRatio` must be at least 0 and **below 1** (schema and `judgeFix`). **No value is chosen.** The value is calibrated on the development set only, frozen before the held-out set runs, and the evidence is recorded. `checkLayoutCalibration` (`src/eval.ts`) is a function that checks such a record. No evaluation harness exists yet and nothing calls it; `authorizeEvalRun` does not.
+
+### Consequences
+
+- A legitimate fix that needs an inline handler cannot be made by the agent; a person makes it.
+- Step 4 must produce the calibration record and its harness must call the check before a held-out run. Until that harness exists nothing enforces it: `authorizeEvalRun` still allows a held-out `final` run with no calibration record. The check also cannot prove that the value was frozen before the held-out run (it compares no times and does not verify the evidence it names).

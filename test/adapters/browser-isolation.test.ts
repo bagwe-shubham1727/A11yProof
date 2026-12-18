@@ -1,0 +1,218 @@
+/**
+ * Opt-in (needs Chromium and A11YPROOF_ADAPTER_BROWSER=1): what a scanned page is allowed to reach.
+ *
+ * Remediation A1 (docs/DECISIONS.md ADR-0013). Everything here talks only to servers on 127.0.0.1 that
+ * the test starts. A "probe" server stands in for a private service the page must not be able to touch:
+ * it records every request and every WebSocket upgrade it receives, and the tests assert on those counts.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { afterAll, describe, expect, it } from 'vitest';
+import { ArtifactStore } from '../../src/adapters/artifact-store';
+import { closeBrowser } from '../../src/adapters/browser-common';
+import { provisionSandbox } from '../../src/adapters/git-sandbox';
+import { PlaywrightRescanner } from '../../src/adapters/playwright-rescanner';
+import { PlaywrightScanner } from '../../src/adapters/playwright-scanner';
+import { serveDirectory } from '../../src/adapters/static-server';
+import { ToolError } from '../../src/errors';
+import type { ScanHooks } from '../../src/types';
+import { DESKTOP } from '../support/builders';
+import { BROWSER_TESTS, makeRepo, tempDir } from './helpers';
+
+const tags = ['wcag2a', 'wcag2aa'];
+const closers: (() => Promise<void>)[] = [];
+afterAll(async () => {
+  for (const c of closers) await c();
+  await closeBrowser();
+});
+
+interface Recording {
+  readonly origin: string;
+  readonly hits: string[];
+  upgrades: number;
+}
+
+function listen(server: Server): Promise<string> {
+  return new Promise((ok) => {
+    server.listen(0, '127.0.0.1', () => {
+      closers.push(() => new Promise((done) => server.close(() => done())));
+      ok(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    });
+  });
+}
+
+/** A server that answers everything with a tiny page and counts what reached it. */
+async function recorder(routes: Record<string, { type: string; body: string }> = {}): Promise<Recording> {
+  const rec: Recording = { origin: '', hits: [], upgrades: 0 };
+  const server = createServer((q: IncomingMessage, r: ServerResponse) => {
+    const path = new URL(q.url ?? '/', 'http://x').pathname;
+    rec.hits.push(path);
+    const hit = routes[path];
+    r.writeHead(200, { 'content-type': hit?.type ?? 'text/html' }).end(hit?.body ?? '<!doctype html><title>probe</title><p>probe</p>');
+  });
+  server.on('upgrade', (_q, socket) => {
+    rec.upgrades += 1;
+    socket.destroy();
+  });
+  (rec as { origin: string }).origin = await listen(server);
+  return rec;
+}
+
+const page = (body: string, head = ''): { type: string; body: string } => ({
+  type: 'text/html',
+  body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title>${head}</head><body><main><h1>Fixture</h1><p>Hello</p>${body}</main></body></html>`,
+});
+
+/**
+ * Allows navigation only to the given origin, and remembers what it was asked about. `allowsRequest` answers
+ * what the guard's does: whether the allow-list covers a URL. Default: the whole origin. Pass a prefix to model
+ * an allow-list rule that has a `pathPrefix`.
+ */
+function hooksFor(origin: string, prefix?: string): { hooks: ScanHooks; asked: string[] } {
+  const asked: string[] = [];
+  const covered = (to: string): boolean => {
+    if (!(to.startsWith(origin + '/') || to === origin)) return false;
+    if (prefix === undefined) return true;
+    const path = new URL(to).pathname;
+    return path === prefix || path.startsWith(prefix + '/');
+  };
+  return {
+    asked,
+    hooks: {
+      checkNavigation: (_f, to) => (asked.push(to), covered(to) ? { allowed: true } : { allowed: false, code: 'REDIRECT_NOT_ALLOW_LISTED', message: 'off the list' }),
+      allowsRequest: covered,
+    },
+  };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 700));
+
+describe.skipIf(!BROWSER_TESTS)('the scanner: what a page may reach', () => {
+  const scan = (url: string, hooks: ScanHooks) => new PlaywrightScanner(new ArtifactStore(tempDir('iso-art'))).scan({ url, viewport: DESKTOP, wcagTags: tags }, hooks);
+
+  it('loads the page’s own stylesheet and image when the page itself is on an allow-listed private origin', async () => {
+    const site = await recorder({
+      '/index.html': page('<img src="/logo.svg" width="10" height="10" alt="x">', '<link rel="stylesheet" href="/site.css">'),
+      '/site.css': { type: 'text/css', body: 'h1{color:#c00;font-size:64px}' },
+      '/logo.svg': { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' },
+    });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks);
+    expect(site.hits).toContain('/site.css');
+    expect(site.hits).toContain('/logo.svg');
+  });
+
+  it('lets a page on an allow-listed private origin with a path prefix load its assets inside the prefix, and no others (review finding R-02)', async () => {
+    const site = await recorder({
+      '/demo/index.html': page('<img src="/demo/inside.svg" width="8" height="8" alt="x"><img src="/secret/outside.svg" width="8" height="8" alt="y"><img src="/demo-evil/look-alike.svg" width="8" height="8" alt="z">', '<link rel="stylesheet" href="/demo/site.css">'),
+      '/demo/site.css': { type: 'text/css', body: 'h1{color:#c00}' },
+      '/demo/inside.svg': { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>' },
+    });
+    await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+    await settle();
+    expect(site.hits).toContain('/demo/site.css');
+    expect(site.hits).toContain('/demo/inside.svg');
+    expect(site.hits).not.toContain('/secret/outside.svg');
+    expect(site.hits).not.toContain('/demo-evil/look-alike.svg');
+  });
+
+  it('does not let the page read another path of its own private origin with fetch (review finding R-02)', async () => {
+    const site = await recorder({
+      '/demo/index.html': page(`<script>fetch('/secret/data.json').then(function(r){return r.text()}).catch(function(){});fetch('/demo/ok.json').catch(function(){})</script>`),
+      '/secret/data.json': { type: 'application/json', body: '{"secret":true}' },
+      '/demo/ok.json': { type: 'application/json', body: '{}' },
+    });
+    await scan(`${site.origin}/demo/index.html`, hooksFor(site.origin, '/demo').hooks);
+    await settle();
+    expect(site.hits).toContain('/demo/ok.json');
+    expect(site.hits).not.toContain('/secret/data.json');
+  });
+
+  it('never contacts another private origin for an image, script or stylesheet', async () => {
+    const probe = await recorder();
+    const site = await recorder({
+      '/index.html': page(`<img src="${probe.origin}/pixel.png" alt="x"><script src="${probe.origin}/lib.js"></script>`, `<link rel="stylesheet" href="${probe.origin}/x.css">`),
+    });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks);
+    await settle();
+    expect(probe.hits).toEqual([]);
+  });
+
+  it('judges an iframe by the allow-list: another origin is refused, never loaded, and the scan fails', async () => {
+    const probe = await recorder();
+    const site = await recorder({ '/index.html': page(`<iframe title="other" src="${probe.origin}/frame.html"></iframe>`) });
+    const { hooks, asked } = hooksFor(site.origin);
+    await expect(scan(`${site.origin}/index.html`, hooks)).rejects.toBeInstanceOf(ToolError);
+    expect(asked).toContain(`${probe.origin}/frame.html`);
+    await settle();
+    expect(probe.hits).toEqual([]);
+  });
+
+  it('scans an iframe of the same allow-listed origin', async () => {
+    const site = await recorder({
+      '/index.html': page('<iframe title="inner" src="/inner.html"></iframe>'),
+      '/inner.html': page('<p>inner</p>'),
+    });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks);
+    expect(site.hits).toContain('/inner.html');
+  });
+
+  it('resolves a public-looking host name before the page may request it, and refuses one that points at a private address', async () => {
+    const asked: string[] = [];
+    const site = await recorder({ '/index.html': page('<img src="http://assets.rebind-fixture.test/pixel.png" alt="x">') });
+    const resolve = async (host: string): Promise<string[]> => (asked.push(host), ['10.0.0.9']);
+    await new PlaywrightScanner(new ArtifactStore(tempDir('iso-art')), { resolve }).scan(
+      { url: `${site.origin}/index.html`, viewport: DESKTOP, wcagTags: tags },
+      hooksFor(site.origin).hooks,
+    );
+    expect(asked).toContain('assets.rebind-fixture.test');
+  });
+
+  it('does not let a popup reach another origin', async () => {
+    const probe = await recorder();
+    const site = await recorder({ '/index.html': page(`<script>window.open(${JSON.stringify(probe.origin + '/popup')})</script>`) });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks).catch(() => undefined);
+    await settle();
+    expect(probe.hits).toEqual([]);
+  });
+
+  it('does not let a page open a WebSocket', async () => {
+    const probe = await recorder();
+    const site = await recorder({ '/index.html': page(`<script>new WebSocket(${JSON.stringify(probe.origin.replace('http', 'ws') + '/socket')})</script>`) });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks);
+    await settle();
+    expect(probe.upgrades).toBe(0);
+  });
+
+  it('does not let a page open a WebSocket back to its own origin either', async () => {
+    const site = await recorder({ '/index.html': page(`<script>new WebSocket(location.origin.replace('http', 'ws') + '/socket')</script>`) });
+    await scan(`${site.origin}/index.html`, hooksFor(site.origin).hooks);
+    await settle();
+    expect(site.upgrades).toBe(0);
+  });
+});
+
+describe.skipIf(!BROWSER_TESTS)('the re-scanner: the sandbox page can reach only the sandbox server', () => {
+  it('lets no popup, WebSocket or other-origin request out of a re-scan', async () => {
+    const probe = await recorder();
+    const hostile = page(
+      `<script>window.open(${JSON.stringify(probe.origin + '/popup')});new WebSocket(${JSON.stringify(probe.origin.replace('http', 'ws') + '/socket')});fetch(${JSON.stringify(probe.origin + '/fetch')},{mode:'no-cors'})</script>`,
+    ).body;
+    const source = makeRepo({ 'index.html': hostile });
+    const live = await serveDirectory(source);
+    closers.push(() => live.close());
+    const store = new ArtifactStore(tempDir('iso-art'));
+    const sandbox = await provisionSandbox({ source, baseBranch: 'main', runId: 'run_0001', sandboxId: 'sbx_1', branchPrefix: 'a11yproof/', root: tempDir('iso-sbx') });
+    const url = `${live.origin}/index.html`;
+    const baseline = await new PlaywrightScanner(store).scan({ url, viewport: DESKTOP, wcagTags: tags }, hooksFor(live.origin).hooks);
+    await settle();
+    probe.hits.length = 0;
+    probe.upgrades = 0;
+
+    await new PlaywrightRescanner(sandbox, store).rescan({
+      sandboxId: 'sbx_1', branch: sandbox.branch, commit: sandbox.baseCommit, pageUrl: url, viewport: DESKTOP, wcagTags: tags,
+      baselineScreenshot: baseline.screenshot, changedTargets: [],
+    });
+    await settle();
+    expect(probe.hits).toEqual([]);
+    expect(probe.upgrades).toBe(0);
+  });
+});

@@ -108,6 +108,24 @@ export class GitHubPrOpener implements PrOpenerTool {
       throw new ToolError('open_pr', 'GITHUB_API_FAILED', redact(String((e as Error)?.message ?? e), []).slice(0, 300), false);
     });
     try {
+      // The run was proved against the base it was cut from. If the base moved, the fix may conflict or be
+      // outdated, so nothing is pushed and the approval stays unused (ADR-0016).
+      let remoteBase: string;
+      try {
+        remoteBase = await this.o.publisher.remoteBaseHead({ repo: this.o.run.repo, baseBranch: this.o.run.baseBranch, token: session.token });
+      } catch (e) {
+        if (e instanceof ToolError) throw e;
+        throw new ToolError('open_pr', 'PUSH_FAILED', redact(String((e as Error)?.message ?? e), [session.token]).slice(0, 300), true);
+      }
+      if (remoteBase !== snapshot.baseCommit) {
+        throw new ToolError(
+          'open_pr',
+          'BASE_MOVED',
+          `the base branch ${this.o.run.baseBranch} is now at ${remoteBase.slice(0, 12)}, but this run was cut from ${snapshot.baseCommit.slice(0, 12)}; nothing was pushed, run again on the current base`,
+          false,
+        );
+      }
+
       const existing = await session.findOpenPullRequest(this.o.run.repo, branch);
       if (existing) throw new ToolError('open_pr', 'PR_ALREADY_EXISTS', `a pull request for ${branch} is already open (#${existing.number})`, false);
 

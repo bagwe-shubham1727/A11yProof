@@ -18,7 +18,8 @@ import type { Page } from 'playwright';
 import { ToolError } from '../errors';
 import type { RescanRequest, RescanResult, RescannerTool } from '../types';
 import { ArtifactStore } from './artifact-store';
-import { launchBrowser, mapNavigationError, newContext, newId, runAxe, type BrowserOptions } from './browser-common';
+import { assertHasContent, blockWebSockets, closePopups, launchBrowser, mapNavigationError, newContext, newId, runAxe, type BrowserOptions } from './browser-common';
+import { responseProblem } from './page-content';
 import { comparePngs, type Box } from './pixel-diff';
 import type { SandboxInfo } from './git-sandbox';
 import { serveDirectory } from './static-server';
@@ -61,9 +62,12 @@ export class PlaywrightRescanner implements RescannerTool {
     const browser = await launchBrowser(this.opts);
     const context = await newContext(browser, req.viewport);
     try {
+      await blockWebSockets(context);
       const page = await context.newPage();
+      closePopups(context, page);
       page.setDefaultNavigationTimeout(this.opts.navigationTimeoutMs ?? 30_000);
-      await page.route('**/*', (route) => (route.request().url().startsWith(server.origin + '/') ? route.continue() : route.abort('blockedbyclient')));
+      // A context route, so that a popup's requests are refused too. Only the sandbox server may be reached.
+      await context.route('**/*', (route) => (route.request().url().startsWith(server.origin + '/') ? route.continue() : route.abort('blockedbyclient')));
 
       let response;
       try {
@@ -71,11 +75,11 @@ export class PlaywrightRescanner implements RescannerTool {
       } catch (e) {
         throw mapNavigationError('rescan', e);
       }
-      if (response && response.status() >= 400) {
-        throw new ToolError('rescan', 'NAVIGATION_FAILED', `the sandbox page answered HTTP ${response.status()}`, false);
-      }
+      const problem = responseProblem(response ? response.status() : null, response ? await response.headerValue('content-type') : null);
+      if (problem) throw new ToolError('rescan', 'NAVIGATION_FAILED', `the sandbox page: ${problem}`, false);
       await page.evaluate('document.fonts && document.fonts.ready').catch(() => undefined);
       await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => undefined);
+      await assertHasContent(page, 'rescan');
 
       const axe = await runAxe(page, req.pageUrl, req.viewport, req.wcagTags, 'rescan');
       const boxes = await measureBoxes(page, req.changedTargets);

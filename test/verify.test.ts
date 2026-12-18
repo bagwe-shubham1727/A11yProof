@@ -120,4 +120,9 @@ describe('bad calls', () => {
   it('throws RangeError when there is nothing to judge, instead of passing on no evidence', () => {
     expect(() => judgeFix(V1.key, [], config)).toThrow(RangeError);
   });
+
+  it.each([1, 1.5, -0.1, Number.NaN])('throws RangeError for a layout tolerance of %s, so the layout check can never be switched off', (maxLayoutDiffRatio) => {
+    const pair = { baseline: makeScan([V1]), after: makeRescan([]) };
+    expect(() => judgeFix(V1.key, [pair], { maxLayoutDiffRatio })).toThrow(RangeError);
+  });
 });

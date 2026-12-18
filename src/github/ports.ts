@@ -9,6 +9,8 @@ import type { RepoRef } from '../types';
 export interface BranchSnapshot {
   /** The commit the branch points at. This exact commit is what gets pushed. */
   readonly commit: string;
+  /** The base commit the sandbox was cut from. The diff below is against this commit. */
+  readonly baseCommit: string;
   /** The diff of the whole branch against the base commit, at `commit`, produced like the editor produces it. */
   readonly diff: string;
 }
@@ -16,6 +18,8 @@ export interface BranchSnapshot {
 export interface BranchPublisher {
   /** Re-derives the diff from the branch itself. Does not trust anything the caller said. */
   inspect(branch: string): Promise<BranchSnapshot>;
+  /** The commit the base branch points at on the remote right now. Read-only; used to catch a base that moved. */
+  remoteBaseHead(args: { repo: RepoRef; baseBranch: string; token: string }): Promise<string>;
   /** Pushes `commit` to `refs/heads/<branch>` of `repo`. Never forced. Fails if the remote branch diverged. */
   push(args: { repo: RepoRef; branch: string; commit: string; token: string }): Promise<void>;
 }

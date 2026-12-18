@@ -14,13 +14,27 @@ export const FAKE_TOKEN = 'ghs_FAKE_installation_token_for_tests';
 export class FakePublisher implements BranchPublisher {
   readonly inspected: string[] = [];
   readonly pushes: { repo: RepoRef; branch: string; commit: string; token: string }[] = [];
-  snapshot: BranchSnapshot = { commit: 'a'.repeat(40), diff: SAMPLE_DIFF };
+  /** The base commit the sandbox was cut from. */
+  static readonly BASE = 'b'.repeat(40);
+  snapshot: BranchSnapshot = { commit: 'a'.repeat(40), baseCommit: FakePublisher.BASE, diff: SAMPLE_DIFF };
+  /** The tip of the base branch on the remote. Equal to the sandbox's base commit unless a test moves it. */
+  remoteBase = FakePublisher.BASE;
+  baseReadError: Error | null = null;
+  readonly baseReads: { repo: RepoRef; baseBranch: string; token: string }[] = [];
+  readonly events: string[] = [];
   pushError: Error | null = null;
   async inspect(branch: string) {
     this.inspected.push(branch);
     return this.snapshot;
   }
+  async remoteBaseHead(a: { repo: RepoRef; baseBranch: string; token: string }) {
+    this.events.push('read-base');
+    this.baseReads.push(a);
+    if (this.baseReadError) throw this.baseReadError;
+    return this.remoteBase;
+  }
   async push(a: { repo: RepoRef; branch: string; commit: string; token: string }) {
+    this.events.push('push');
     this.pushes.push(a);
     if (this.pushError) throw this.pushError;
   }

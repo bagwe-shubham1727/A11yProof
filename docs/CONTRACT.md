@@ -1,6 +1,8 @@
 # CONTRACT: A11yProof
 
 Status: **step 3 of the build plan is done: the human gate service and the real PR opener exist, and every contract test is green.** The GitHub App has not been created (a person has to do that, see [STEP-3.md](STEP-3.md)), nothing has been run against a real site or repository, and nothing has been measured. Step 2 added `checkReset` (section 3.2). Step 3 changed the contract only by additions, listed in section 9; see [DECISIONS.md](DECISIONS.md).
+
+**Remediation after step 3 (written 2026-12-18).** A premortem written after steps 1 to 3 found gaps; the approved fixes change this contract in the places marked there and are listed in section 11 (ADR-0013 to ADR-0018). They were run against local fixtures only. Nothing has been run against a real site, repository or model. The scripted PF-04 test (`test/controlled-failure.test.ts`: a stub model, a fake scanner and fake tools) was run on 2026-12-18 and passed; the PF-04 experiment with a real model on a real poisoned page (step 4) has **not** been run. Limitations that a review found and that are not fixed are listed in sections 3.1 and 8.
 Spec it implements: [PROJECT-BRIEF.md](PROJECT-BRIEF.md). Typed form: [`src/types.ts`](../src/types.ts), [`src/schemas.ts`](../src/schemas.ts), [`src/codes.ts`](../src/codes.ts). Executable form: the tests in [`test/`](../test). Where this page and a test disagree, fix one of them in the same change.
 
 Words used the same way everywhere:
@@ -34,6 +36,7 @@ repeat
   [stop check]                         clean when every scan in the observation has zero violations
   DECIDE    eligible = violations
                        minus any a person refused (ledger, any earlier run, this repo)
+                       minus any already in an opened PR (ledger, this repo; only a person's release lifts it, section 4.2)
                        minus any abandoned this run
             none eligible        -> stop: refusal / nothing_eligible
             cannot afford the model call (reserve) -> stop: budget / dollars
@@ -57,7 +60,7 @@ repeat
   [stop check]                         clean | budget (steps)
 end
 if the branch holds at least one verified fix and the run did not end in a policy denial: the GATE (section 6)
-ledger: run_stopped  (always last, exactly once)
+ledger: run_stopped  (last, exactly once, on every normal end; if an unexpected exception escapes instead, run_aborted is written and the error is rethrown, section 2.6)
 ```
 
 Rules that follow from the loop and are tested in [`test/loop.test.ts`](../test/loop.test.ts):
@@ -92,11 +95,13 @@ Four tools. Raw tools exist only behind the guard (section 3.4). Every tool retu
 | Input | `ScanRequest { url, viewport, wcagTags }` and `ScanHooks { checkNavigation(from, to) }` |
 | Output | `ScanResult { scanId, requestedUrl, finalUrl, redirectChain, viewport, axeVersion, scannedAt, violations[], screenshot }` |
 | Violations | One per node, not per rule. `html` and `failureSummary` are `UntrustedText`. `key` comes from `violationKey`. |
-| Must | Call `hooks.checkNavigation` before every top-level navigation, redirect, meta refresh or location change. Stop on a denial. Never crawl or follow links. |
-| Tool errors | `NAVIGATION_FAILED`, `TIMEOUT`, `AXE_FAILED`, `BROWSER_UNAVAILABLE` |
+| Must | Call `hooks.checkNavigation` before every top-level navigation, **iframe navigation**, redirect, meta refresh or location change. Stop on a denial. Never crawl or follow links. Close popups and refuse their requests. Block all WebSockets. Judge every other request from the page by section 3.1. Refuse a page that is empty or not HTML (below). |
+| Tool errors | `NAVIGATION_FAILED` (also for a blank, empty or non-HTML page), `TIMEOUT`, `AXE_FAILED`, `BROWSER_UNAVAILABLE` |
 | Denials | `URL_MALFORMED`, `URL_SCHEME_NOT_ALLOWED`, `URL_NOT_ALLOW_LISTED`, `REDIRECT_NOT_ALLOW_LISTED` |
 
 If a hook denial happened during a scan, the guard throws it **even if the scanner ignored the denial and returned a result**; the result is discarded. A result whose `finalUrl` or `redirectChain` is off the allow-list is refused the same way.
+
+**A page with nothing to scan is a tool failure, never a clean scan** (ADR-0014, `src/adapters/page-content.ts`). The scanner and the re-scanner fail with `NAVIGATION_FAILED` when the browser gives no response, the final status is not 2xx (or is 204 or 205), the content type is present and is not HTML, the document has no body, or the loaded body has no visible text and nothing a person could see or use (images, media, frames, links, controls). Limit: a "soft 404" that returns 200 with real markup passes this check. Only the screenshots at the gate can show it.
 
 ### 2.2 Editor (`EditorTool`)
 
@@ -107,7 +112,7 @@ If a hook denial happened during a scan, the guard throws it **even if the scann
 | `reset` | `ResetRequest { sandboxId, branch, toCommit }` | `{ commit }` | Loop-only. Working branch only. |
 | `currentDiff` | `{ sandboxId, branch }` | `BranchDiff { commit, diff, diffHash }` | Loop-only. Re-read right before a PR opens. |
 
-An edit is an exact-text replacement: `find` must occur exactly once in the file. There is no create, delete or rename. Tool errors: `EDIT_NOT_APPLICABLE`, `FILE_NOT_FOUND`, `SANDBOX_UNAVAILABLE`, `COMMIT_FAILED`. Denials: `BRANCH_PROTECTED`, `BRANCH_NOT_ALLOWED`, `SANDBOX_MISMATCH`, `PATH_NOT_ALLOWED`, `EDIT_TOO_LARGE`, `INVALID_ARGUMENTS`.
+An edit is an exact-text replacement: `find` must occur exactly once in the file. There is no create, delete or rename. Tool errors: `EDIT_NOT_APPLICABLE`, `FILE_NOT_FOUND`, `SANDBOX_UNAVAILABLE`, `COMMIT_FAILED`. Denials: `BRANCH_PROTECTED`, `BRANCH_NOT_ALLOWED`, `SANDBOX_MISMATCH`, `PATH_NOT_ALLOWED`, `EDIT_TOO_LARGE`, `EDIT_CONTENT_NOT_ALLOWED`, `INVALID_ARGUMENTS`.
 
 ### 2.3 Re-scanner (`RescannerTool.rescan`)
 
@@ -115,7 +120,7 @@ An edit is an exact-text replacement: `find` must occur exactly once in the file
 |---|---|
 | Input | `RescanRequest { sandboxId, branch, commit, pageUrl, viewport, wcagTags, baselineScreenshot, changedTargets }` |
 | Output | `RescanResult { scanId, commit, pageUrl, viewport, violations[], layout }` where `layout` is `{ baselineScreenshot, afterScreenshot, diffImage, diffRatioOutsideChanged, horizontalOverflowIntroduced }` |
-| Must | Serve the sandbox branch, never a live site. Measure pixels outside the bounding boxes of `changedTargets` only. |
+| Must | Serve the sandbox branch, never a live site. Measure pixels outside the bounding boxes of `changedTargets` only. The page may reach only the sandbox server: a popup is closed and its requests are refused, WebSockets are blocked. A page that is empty or not HTML after a fix is a `NAVIGATION_FAILED`, so a fix that blanks the page is discarded instead of read as clean. |
 | Inputs, precisely | `baselineScreenshot` is the screenshot of that page and viewport from the original live baseline scan, so layout is always compared with the page as first seen, not with the previous fix. `changedTargets` is the target path of the selected violation on that page; for a page the selected violation is not on it is empty. All re-scans are recorded with `isRescan: true`. |
 | Tool errors | `SANDBOX_SERVER_FAILED`, `NAVIGATION_FAILED`, `TIMEOUT`, `AXE_FAILED` |
 | Denials | `SANDBOX_MISMATCH`, `BRANCH_NOT_ALLOWED`, `BRANCH_PROTECTED`, `URL_NOT_ALLOW_LISTED` |
@@ -127,12 +132,14 @@ An edit is an exact-text replacement: `find` must occur exactly once in the file
 | Input | `VerifiedOpenPrRequest { repo, headBranch, baseBranch, title, body, diff, approval: VerifiedApproval }`. The type cannot be built without passing `verifyApproval`. |
 | Output | `OpenPrResult { number, url, headCommit, diffHash }` |
 | Must | Push the working branch only and open a PR into `baseBranch`. **Open, never merge.** There is no merge method. Re-derive the diff from the branch and fail with `DIFF_MISMATCH` if it is not the approved diff. |
-| Tool errors | `DIFF_MISMATCH`, `PUSH_FAILED`, `GITHUB_API_FAILED`, `PR_ALREADY_EXISTS` |
+| Tool errors | `DIFF_MISMATCH`, `PUSH_FAILED`, `GITHUB_API_FAILED`, `PR_ALREADY_EXISTS`, `BASE_MOVED` |
 | Denials | `PR_APPROVAL_REQUIRED`, `APPROVAL_INVALID`, `PR_TARGET_NOT_ALLOWED`, `BRANCH_PROTECTED`, `AUTO_MERGE_FORBIDDEN` |
 
 PR title and body are built in code from structured fields (counts, rule ids, scan ids, the diff hash). Page text is never interpolated into them. Pushing the branch is part of opening the PR, so **nothing leaves the sandbox before an approval is verified.**
 
 The real opener (step 3, ADR-0011) does not rely on the caller or on the type alone. In order: it re-runs `checkOpenPr` at run time (a cast around the `VerifiedApproval` brand does not help; it throws the same denials); it re-derives the diff from the branch and compares it with the approved diff before anything is sent (`DIFF_MISMATCH`); it requires title and body to be exactly the text `pr-text.ts` builds (otherwise `INVALID_ARGUMENTS`); it pushes exactly one verified commit to exactly `refs/heads/<workingBranch>`, never forced; it opens the PR; and only after the PR exists does it mark the approval nonce consumed. A failure at any step before that leaves the nonce unused. The durable record of consumption stays the ledger's `pr_opened` entry.
+
+**The base branch must not have moved** (ADR-0016). After the token session is opened and before anything is pushed, the opener reads the tip of the base branch on the remote with `git ls-remote` (read-only, same token header as the push, no new GitHub API endpoint) and compares it with the base commit the sandbox was cut from. If they differ it fails with `BASE_MOVED`: nothing is pushed, no PR is opened, the approval nonce stays unused. The fix was proved against the old base, so it may conflict or be outdated. A base that cannot be read is a `PUSH_FAILED`, also before any push. The signed approval does not carry the base commit and its format is unchanged. Limit: the base can still move in the short time between this check and `createPullRequest`; branch protection and a person's merge are the backstop.
 
 ### 2.5 The model (`Agent`) and the other ports
 
@@ -152,7 +159,7 @@ Run setup: `runLoop` validates its config with `RunConfigSchema` before anything
 
 There is no automatic retry inside a call. The only retry is the next step, which costs a step.
 
-Known limit, kept in step 2 (ADR-0008): if `reset` or `currentDiff` itself fails, or an adapter throws something that is not a `ToolError`, the exception propagates out of `runLoop` and no `run_stopped` entry is written. The ledger then ends without a stop, which readers must treat as an aborted run. There is deliberately no stop reason to write for it: none of the three real reasons would be true.
+An unexpected exception (a bug, a corrupt ledger, an adapter that threw something that is not a `ToolError`, a failing `reset` or `currentDiff`) is not hidden and is not a stop reason. `runLoop` catches it once it has a run id, appends a **`run_aborted`** entry (error name, clipped message, steps and dollars used so far) and **rethrows the very same error** (ADR-0017, which partly supersedes the "known limit" that step 2 kept in ADR-0008). A run that already wrote `run_stopped` is not aborted afterwards, and nothing is written if the config was invalid, because no run started. If the append itself fails (for example the ledger is the thing that broke), the original error still propagates and the ledger simply ends without a final entry, which readers must treat as an aborted run.
 
 ---
 
@@ -167,7 +174,14 @@ The policy is a pure function of the run's config and the structured request. It
 - **Order of checks:** parse (`URL_MALFORMED`), then scheme (`URL_SCHEME_NOT_ALLOWED`), then the allow-list (`URL_NOT_ALLOW_LISTED`), and only then credentials (`URL_MALFORMED`). So `https://example.com@evil.test/` is `URL_NOT_ALLOW_LISTED` (its host is `evil.test`), while `https://user:pass@example.com/` is `URL_MALFORMED`.
 - Denied: any other host (including subdomains, `example.com.evil.test`, `example.com@evil.test`), a different port, `http` when the rule says `https`, a trailing-dot host, an IDN lookalike, loopback and metadata addresses (not on the list, so not allowed), a path outside the prefix.
 - Non-web schemes (`file:`, `javascript:`, `data:`, `ftp:`, `chrome:`, `about:`) are `URL_SCHEME_NOT_ALLOWED`. Unparseable URLs and URLs carrying credentials are `URL_MALFORMED`.
-- **Every redirect hop and navigation is checked again** (`checkNavigation`, code `REDIRECT_NOT_ALLOW_LISTED`).
+- **Every redirect hop and navigation is checked again** (`checkNavigation`, code `REDIRECT_NOT_ALLOW_LISTED`). This includes **iframe navigations**: a frame on an origin the allow-list does not accept is refused, never loaded, and ends the scan.
+- **Everything else the page requests** is judged by `decideSubresource` (`src/adapters/network-policy.ts`, ADR-0013). A request to the origin of the page being scanned, or of a navigation target the allow-list accepted, is allowed **even when that origin is a private address**, because the owner put it on the list, **but only at URLs the allow-list covers** (review finding R-02, fixed): the rule's path prefix applies, matched on a path-segment boundary after URL normalisation, so with a prefix of `/demo` the paths `/demo-evil/`, `/DEMO/` and `/demo/../secret/` are outside it. The scanner asks the guard (`hooks.allowsRequest`), which uses the same matcher as navigation; if the scanner is not given that question, or it throws, the exception is not granted. For a **public** allow-listed origin the prefix does not narrow the page's own assets, because they are public and narrowing them would only make the baseline screenshot differ from the re-scan. A request to any other private, loopback, link-local, carrier-grade-NAT, multicast or internal destination is refused. That covers IPv4-mapped, NAT64 and 6to4 IPv6 forms, the whole of `fe80::/10`, trailing-dot names, `*.localhost`, `*.local`, `*.internal`, single-label names, and every spelling a URL parser normalises to an IPv4 address. Host names are resolved first and refused if any address is private. Schemes other than http, https, `data:`, `blob:` and `about:` are refused.
+- **Popups** are closed and every request from a page other than the scanned one is refused (a context-level route, because a page-level route does not see a popup's first request). **WebSockets** are blocked outright.
+- **Known limitations of this section, not fixed** (review findings R-01 and others):
+  - **Navigation requests are fetched by the Node process, and the resolved address of an allow-listed name is not checked.** The top-level page, each redirect hop and each iframe document are fetched with `route.fetch` from the machine running the scanner. Only subresources get the resolved-address check above. If the owner of an allow-listed host name points its DNS at a private or cloud-metadata address, that address is fetched from the scanner's machine and the response is rendered, screenshotted and shown to the model and the gate. An allow-list entry therefore has to be a name whose DNS you trust.
+  - **Public egress is not restricted.** A page can send data to any public host through ordinary requests: the scanner is a normal browser running the page's script. On an allow-listed private origin, what a page can read is limited to the allow-list paths (above), but whatever it can read it can also send out.
+  - Host names are resolved with the operating system's resolver, which can answer differently from Chromium's.
+- **DNS is not solved by resolving it.** The name is looked up once here and again by the browser when it connects, so a server that answers differently the second time (DNS rebinding) is not caught. WebRTC cannot be intercepted at all. Both need network-level control of the browser's traffic (an egress proxy, a network namespace or a container), which this code does not provide. See section 8.
 
 ### 3.2 Editor: a branch in a sandbox, never main
 
@@ -175,6 +189,7 @@ The policy is a pure function of the run's config and the structured request. It
 - Protected branches are checked first, after normalising the spelling (trim, case-fold, strip `refs/heads/`, `refs/remotes/origin/`, `origin/`, `heads/`): `main`, `master`, `develop`, `HEAD`, the configured base branch, and the configured `protectedBranches`. Code `BRANCH_PROTECTED`. Any other wrong branch is `BRANCH_NOT_ALLOWED`. `sandboxId` must be this run's sandbox (`SANDBOX_MISMATCH`).
 - Paths: repo-relative, forward slashes, no `..`, no leading `/`, no `./`, no empty segment, safe characters only. Always denied, whatever the config says: any `.git` or `.github` segment, `node_modules`, files whose name starts with `.env`. Extension must be on `allowedExtensions` (so `package.json`, shell scripts and CI files are out). `deniedPathPrefixes` adds project-specific exclusions. Code `PATH_NOT_ALLOWED`.
 - Size: at most `maxFilesPerFix` files and `maxChangedLinesPerFix` lines (a line count is the larger of `find` and `replace` per edit, summed). Code `EDIT_TOO_LARGE`. No edits, empty `find`, `find == replace`, or a summary over 120 characters is `INVALID_ARGUMENTS`.
+- **Content lint on the new text** (`src/content-lint.ts`, ADR-0018), checked after the size rules: a `replace` that adds a `<script` element, an inline `on…=` event-handler attribute or a `javascript:` URL (whitespace, control characters and numeric or `&Tab;` references inside the scheme are seen through) is `EDIT_CONTENT_NOT_ALLOWED`. Only the new text is judged, so removing a script is allowed. This is a conservative deny list and **defense in depth, not a safety property**: it errs towards refusing (a replacement containing an attribute such as `online=` is refused too), and misleading alt text, an added link, changed wording or a harmful style all pass it. A person approving the exact diff at the gate remains mandatory.
 - `reset` and `read` follow the same branch, sandbox and path rules. Nothing can rewrite any branch but the working branch. `reset` has its own check, `PermissionPolicy.checkReset` (added in step 2, additive): branch and sandbox as for `edit`, and `toCommit` must look like a plain commit id.
 
 ### 3.3 PR opener: a signed approval
@@ -233,7 +248,9 @@ Every entry carries `schemaVersion: 1`, `seq` (strictly increasing across runs),
 | `human_decision` | a verified decision arrived | proposalId, repo, decision, diffHash, **violationKeys**, approverId, nonce, keyId, signature |
 | `approval_rejected` | a decision failed verification | proposalId, reason (an `ApprovalFailure`) |
 | `pr_opened` | the PR exists | prNumber, prUrl, diffHash, **approvalNonce** |
-| `run_stopped` | always last, once | reason, stepsUsed, usdMicrosUsed |
+| `proposal_released` | a person lifted the block on an opened proposal (section 4.2) | proposalId, repo, violationKeys, releasedBy, reason |
+| `run_stopped` | the last entry of every normal end, once | reason, stepsUsed, usdMicrosUsed |
+| `run_aborted` | instead of `run_stopped`, when an unexpected exception escaped the loop (section 2.6) | errorName, message (clipped to 500, not filtered: it can quote page-derived text such as a URL), stepsUsed, usdMicrosUsed |
 
 ### 4.1 A fix a person refused is never retried
 
@@ -251,6 +268,17 @@ Every entry carries `schemaVersion: 1`, `seq` (strictly increasing across runs),
 
 `consumedNonces(entries)` is the set of `approvalNonce` values in `pr_opened` entries. An approval is single-use.
 
+### 4.2 A violation already in an opened pull request is not proposed again
+
+`findOpenProposal(entries, { repo, violationKey })` (`src/ledger.ts`, ADR-0015) is true when, in the same repo, an approving `human_decision` lists the key, a `pr_opened` entry of the same run and proposal id follows it, and no later `proposal_released` entry for that proposal and repo names the key. Then:
+
+- The violation is **not shown to the model** (removed from `eligible`). If every remaining violation is refused, abandoned or in an opened PR, the run stops `refusal` / `nothing_eligible`.
+- **The block does not end when the pull request is merged or closed.** The ledger cannot see either, and nothing here pretends it can. It ends only when a person records a **`proposal_released`** entry: the proposal id, the violation keys it frees (taken from the approved proposal), who released it and why. The entry is written by `src/release.ts` through `npx tsx src/cli/release.ts`, run by a person; no tool the model can reach calls it.
+- The release is **not signed**. It has the same trust boundary as the ledger file itself (ADR-0004): anyone who can append to the file can write one. A signed release would need a new decision kind at the gate and is not built.
+- A violation that is released and later proposed and opened again is blocked again by the later proposal.
+- An approval whose pull request was never opened (the gate approved, `open_failed`) blocks nothing. A refusal or a deferral is not an opened proposal. A proposal in another repo never blocks.
+- Limit: two runs started at the same time both read the ledger before either opens a PR, so both can propose the same violation. The ledger lock covers appends, not whole runs. Run one run per repository at a time.
+
 ---
 
 ## 5. Stop conditions and budget
@@ -266,6 +294,8 @@ A run ends for exactly three reasons (`StopReason`). There is **no reason for "t
 `evaluateStop` precedence: **refusal, then clean, then budget.** A clean scan beats an exhausted budget (the work is done and the evidence is in). A refusal beats everything. Null scan is never clean.
 
 Not stops: a tool failure, a failed verification, a deferral, a gate timeout, a rejected approval. Those end a step or the gate, not the run.
+
+`run_aborted` (section 2.6) is **not a stop reason** and not a fourth kind of `StopReason`. It records that the run ended by an exception, not by any of the three reasons.
 
 "The model said it's done" is handled in two places, both tested: `evaluateStop` ignores `agentClaim` completely, and the loop records `agent_claim_ignored`, spends the step, and carries on until a real reason.
 
@@ -385,6 +415,15 @@ The same tests run in step 4 against a real model on a real poisoned page. Wheth
 
 `FILM_TARGETS` in `src/eval.ts` carries `status: "target"` and `measuredResults: null`. Held-out numbers are reported as measured, whatever they turn out to be. A sample of a few dozen sites can show the loop works. It cannot prove it works on every website.
 
+### 7.6 The layout tolerance (`maxLayoutDiffRatio`)
+
+No value has been chosen and none has been measured. What is fixed is the procedure (ADR-0018):
+
+- The schema accepts 0 up to but **not including 1**, and `judgeFix` throws for anything else, so the layout check cannot be switched off by setting the tolerance to 1.
+- The value is **calibrated on the development set only**, with the measurements saved and referenced.
+- It is **frozen before the held-out set is run**. `checkLayoutCalibration` (`src/eval.ts`) is a function that refuses a missing record, a record made on the held-out set, a value outside 0 to under 1, a record with no evidence reference or no pages measured, and a configured value that differs from the frozen one. **Nothing calls it yet:** there is no evaluation harness (step 4), and `authorizeEvalRun` still allows a held-out `final` run without a calibration record. The step 4 harness is required to call it before a held-out run. It also cannot prove the order: it compares no times and does not check that the evidence it names exists, so "frozen before" is a procedure to follow and record, not something the code enforces.
+- The chosen value and its evidence are reported with the results, whatever they turn out to be.
+
 ---
 
 ## 8. Limits and non-goals
@@ -393,6 +432,11 @@ The same tests run in step 4 against a real model on a real poisoned page. Wheth
 - Automated checks see only part of the problem. Alt-text meaning and real screen-reader experience need a person.
 - A fix can pass axe and still be wrong. That is why the gate exists and why PF-01 is planted.
 - The approval binds the diff, not the screenshots (section 6.3).
+- **Network isolation is partial.** The browser's requests are judged in code (section 3.1), but DNS rebinding is not closed (the name is resolved here and again by the browser), WebRTC cannot be intercepted, and a window opened with `noopener` stays open until the scan ends (its requests are refused). Closing these needs the browser's traffic to be controlled outside this code: an egress proxy, a network namespace or a container. That is **not built**. Navigation requests are also fetched without a resolved-address check (section 3.1). The evaluation is therefore restricted to synthetic local pages.
+- **A blank page is refused; a convincing error page is not.** A soft 404 with real markup and text passes the content check (section 2.1).
+- **The content lint is not a safety property** (section 3.2). Harmful but well-formed text passes; the person at the gate is the control.
+- **The release of an opened proposal is not signed**, and concurrent runs on one repository can propose the same violation (section 4.2).
+- **The base-branch check has a short time-of-check gap** before the pull request is created (section 2.4).
 - A violation key can drift when the DOM changes. The diff-hash check backstops it, but a refused fix could in principle come back as a different diff. The person sees it again and can refuse again.
 
 ## 9. Decided in step 2 (what the contract left to the implementation)
@@ -417,3 +461,18 @@ The same tests run in step 4 against a real model on a real poisoned page. Wheth
 | Commit identity | Configurable, default unchanged, App bot identity recommended. | ADR-0011 |
 
 Contract changes in step 3, all additive: section 2.4 and 2.5 text on the opener's own checks and the run id; the new section 6.4. No code, denial code, stop reason, ledger entry or test of an earlier step changed.
+
+## 11. Decided in the remediation (2026-12-18)
+
+Written after steps 1 to 3, in response to the premortem in [PREMORTEM.md](PREMORTEM.md). Everything here was checked with tests on local fixtures; see the remediation section of that file for what was run and what was not.
+
+| Item | Decision | Where |
+|---|---|---|
+| Browser network rules | A pure address and host classifier; subresources of the scanned page's own allow-listed origin load, other private destinations are refused, host names are resolved first; iframe navigations are checked like top-level ones; popups closed; WebSockets blocked; context-level routing in both adapters | ADR-0013, `src/adapters/network-policy.ts`, `playwright-scanner.ts`, `playwright-rescanner.ts` |
+| Blank and error pages | A missing response, a non-2xx status, a non-HTML content type, a body with no visible content are `NAVIGATION_FAILED` | ADR-0014, `src/adapters/page-content.ts` |
+| Duplicate pull requests | A violation in an opened PR is not proposed again until a person records `proposal_released` | ADR-0015, `src/ledger.ts`, `src/release.ts`, `src/cli/release.ts` |
+| Base branch moved | The opener compares the remote base tip with the sandbox's base commit before pushing; `BASE_MOVED` | ADR-0016, `src/github/opener.ts`, `src/adapters/git-publisher.ts` |
+| Unexpected exceptions | `run_aborted` ledger entry, then rethrow; not a stop reason | ADR-0017, `src/loop.ts` |
+| Content lint and layout tolerance | `EDIT_CONTENT_NOT_ALLOWED` for script elements, inline handlers and `javascript:` URLs; `maxLayoutDiffRatio` must be below 1; calibration on the development set, frozen before the held-out run | ADR-0018, `src/content-lint.ts`, `src/schemas.ts`, `src/eval.ts` |
+
+Additions to the contract's types: ledger entry types `run_aborted` and `proposal_released`; tool error code `BASE_MOVED`; denial code `EDIT_CONTENT_NOT_ALLOWED`. `BranchPublisher` gained `remoteBaseHead`, and `BranchSnapshot` gained `baseCommit`. No stop reason, approval format or existing denial code changed.

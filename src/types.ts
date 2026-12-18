@@ -114,6 +114,12 @@ export interface ScanResult {
 export interface ScanHooks {
   /** Call before every top-level navigation, redirect, meta refresh or location change. */
   checkNavigation(from: string, to: string): Decision;
+  /**
+   * Does the allow-list (origin and path prefix) cover this URL? A pure question: it records nothing and is
+   * never a denial. The scanner asks it before letting a page read its own private origin (review finding
+   * R-02). If a caller does not supply it, that exception is not granted.
+   */
+  allowsRequest?(to: string): boolean;
 }
 
 export interface ScannerTool {

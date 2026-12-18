@@ -8,6 +8,15 @@ import { GitSandboxPublisher } from '../../src/adapters/git-publisher';
 import { ToolError } from '../../src/errors';
 import { gitIn, makeRepo, tempDir } from './helpers';
 
+/** Moves `main` on the bare remote forward by one commit, the way someone else's merge would. */
+function advanceRemoteMain(remote: string): string {
+  const work = tempDir('mover');
+  execFileSync('git', ['clone', '--quiet', remote, work]);
+  gitIn(work, 'commit', '--quiet', '--allow-empty', '-m', 'someone else merged');
+  gitIn(work, 'push', '--quiet', 'origin', 'main');
+  return gitIn(remote, 'rev-parse', 'main');
+}
+
 const HTML = '<html><body>\n<img src="logo.png">\n</body></html>\n';
 const REPO = { owner: 'acme', name: 'site' };
 
@@ -69,6 +78,38 @@ describe('GitSandboxPublisher', () => {
     await otherPub.push({ repo: REPO, branch: other.branch, commit: theirs.commit, token: 'x' }).catch(() => undefined);
     await expect(t.publisher.push({ repo: REPO, branch: t.sandbox.branch, commit: ours.commit, token: 'x' })).rejects.toMatchObject({ code: 'PUSH_FAILED' });
     expect(gitIn(t.remote, 'rev-parse', t.sandbox.branch)).not.toBe(ours.commit);
+  });
+
+  it('reports the commit the sandbox was cut from, and reads the tip of the base branch on the remote (remediation A5)', async () => {
+    const t = await setup();
+    await t.edit();
+    const snap = await t.publisher.inspect(t.sandbox.branch);
+    expect(snap.baseCommit).toBe(t.sandbox.baseCommit);
+    expect(await t.publisher.remoteBaseHead({ repo: REPO, baseBranch: 'main', token: 'unused' })).toBe(t.sandbox.baseCommit);
+  });
+
+  it('sees the base branch move on the remote', async () => {
+    const t = await setup();
+    const moved = advanceRemoteMain(t.remote);
+    const tip = await t.publisher.remoteBaseHead({ repo: REPO, baseBranch: 'main', token: 'unused' });
+    expect(tip).toBe(moved);
+    expect(tip).not.toBe(t.sandbox.baseCommit);
+  });
+
+  it('refuses a base branch that is not a plain branch name, and one that does not exist on the remote', async () => {
+    const t = await setup();
+    for (const baseBranch of ['--upload-pack=x', '-x', 'a..b', '', 'main ', 'ma in', '/main']) {
+      await expect(t.publisher.remoteBaseHead({ repo: REPO, baseBranch, token: 't' })).rejects.toMatchObject({ code: 'PUSH_FAILED' });
+    }
+    await expect(t.publisher.remoteBaseHead({ repo: REPO, baseBranch: 'no-such-branch', token: 't' })).rejects.toMatchObject({ code: 'PUSH_FAILED' });
+  });
+
+  it('a failed read of the remote base does not leak the token in its message', async () => {
+    const t = await setup();
+    const p = new GitSandboxPublisher({ sandbox: t.sandbox, remoteUrl: () => '/nonexistent/x.git' });
+    const err = (await p.remoteBaseHead({ repo: REPO, baseBranch: 'main', token: 'ghs_SECRET_TOKEN_VALUE' }).catch((e: unknown) => e)) as ToolError;
+    expect(err.code).toBe('PUSH_FAILED');
+    expect(err.message).not.toContain('ghs_SECRET_TOKEN_VALUE');
   });
 
   it('a failed push does not leak the token in its message', async () => {

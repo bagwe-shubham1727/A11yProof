@@ -20,6 +20,7 @@ export const DENY_CODES = [
   'SANDBOX_MISMATCH',
   'PATH_NOT_ALLOWED',
   'EDIT_TOO_LARGE',
+  'EDIT_CONTENT_NOT_ALLOWED',
   // pull request
   'PR_APPROVAL_REQUIRED',
   'APPROVAL_INVALID',
@@ -87,4 +88,5 @@ export const TOOL_ERROR_CODES = [
   'PUSH_FAILED',
   'GITHUB_API_FAILED',
   'PR_ALREADY_EXISTS',
+  'BASE_MOVED',
 ] as const;

@@ -7,6 +7,8 @@ import { chromium } from 'playwright';
 import { ToolError } from '../errors';
 import { violationKey } from '../ledger';
 import type { ToolName, Viewport, Violation } from '../types';
+import type { Resolver } from './network-policy';
+import { contentProblem, SNAPSHOT_SCRIPT, type PageSnapshot } from './page-content';
 
 export const newId = (prefix: string): string => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 
@@ -14,6 +16,8 @@ export interface BrowserOptions {
   /** Chromium executable. Default: the one Playwright installed. */
   readonly executablePath?: string;
   readonly navigationTimeoutMs?: number;
+  /** Looks a host name up before a page may request it. Default: the system resolver. Tests inject a fake. */
+  readonly resolve?: Resolver;
 }
 
 let shared: Promise<Browser> | null = null;
@@ -47,14 +51,40 @@ export async function newContext(browser: Browser, viewport: Viewport): Promise<
   });
 }
 
-/** Private, loopback and link-local literals. Subresource requests to these are refused (no DNS is resolved). */
-export function isPrivateHost(hostname: string): boolean {
-  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
-  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+/**
+ * Closes any window the scanned page opens (window.open, target=_blank). Pages that have no opener are left
+ * alone: axe-core opens its own helper page in the same context and needs it. A window opened with
+ * `noopener` also has no opener, so it stays open until the context closes; it is harmless, because the
+ * context-level route refuses every request from a page other than the scanned one.
+ */
+export function closePopups(context: BrowserContext, main: Page): void {
+  context.on('page', (popup) => {
+    if (popup === main) return;
+    void popup
+      .opener()
+      .then((opener) => (opener ? popup.close() : undefined))
+      .catch(() => undefined);
+  });
+}
+
+/**
+ * Refuses every WebSocket from every page in the context. A page-level or context-level `route` does not
+ * see WebSocket handshakes, so this is a separate, explicit block (ADR-0013).
+ */
+export async function blockWebSockets(context: BrowserContext): Promise<void> {
+  await context.routeWebSocket(
+    () => true,
+    (ws) => {
+      void ws.close({ code: 1008, reason: 'blocked by A11yProof' });
+    },
+  );
+}
+
+/** Fails the scan when the loaded page is blank: an empty page has no violations and must not read as clean. */
+export async function assertHasContent(page: Page, tool: ToolName): Promise<void> {
+  const snapshot = (await page.evaluate(SNAPSHOT_SCRIPT).catch(() => null)) as PageSnapshot | null;
+  const problem = snapshot ? contentProblem(snapshot) : 'the page could not be inspected';
+  if (problem) throw new ToolError(tool, 'NAVIGATION_FAILED', problem, false);
 }
 
 export function mapNavigationError(tool: ToolName, e: unknown): ToolError {

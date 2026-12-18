@@ -234,6 +234,27 @@ export const LedgerEntrySchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ...base,
+    /** Written instead of `run_stopped` when an unexpected exception escaped the loop. Not a stop reason (ADR-0017). */
+    type: z.literal('run_aborted'),
+    errorName: z.string().min(1).max(100),
+    /** The error's message, clipped to 500 characters but NOT filtered. It can quote text an adapter took from a page (for example a URL in a browser error), so treat it as untrusted when showing it (ADR-0017). */
+    message: z.string().max(500),
+    stepsUsed: z.number().int().nonnegative(),
+    usdMicrosUsed: UsdMicrosSchema,
+  }),
+  z.strictObject({
+    ...base,
+    type: z.literal('proposal_released'),
+    proposalId: z.string().min(1),
+    repo: RepoRefSchema,
+    /** The violations whose block is lifted. Taken from the approved proposal, never from the model. */
+    violationKeys: z.array(violationKey).min(1),
+    /** Who lifted it, in their own words. A name, not a signature: see ADR-0015. */
+    releasedBy: z.string().trim().min(1).max(100),
+    reason: z.string().trim().min(1).max(500),
+  }),
+  z.strictObject({
+    ...base,
     type: z.literal('run_stopped'),
     reason: StopReasonSchema,
     stepsUsed: z.number().int().nonnegative(),
@@ -289,7 +310,8 @@ export const RunConfigSchema = z
     }),
     budget: BudgetLimitsSchema,
     verification: z.strictObject({
-      maxLayoutDiffRatio: z.number().min(0).max(1),
+      /** 0 up to but not including 1: a tolerance of 1 would let every pixel change pass and switch the layout check off. */
+      maxLayoutDiffRatio: z.number().min(0).lt(1),
       maxAttemptsPerViolation: z.number().int().positive(),
     }),
     gate: z.strictObject({

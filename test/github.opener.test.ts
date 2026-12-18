@@ -86,7 +86,7 @@ describe('the opener refuses an unverified approval', () => {
 describe('DIFF_MISMATCH and diff binding', () => {
   it('fails with DIFF_MISMATCH when the branch no longer produces the approved diff, before anything is sent', async () => {
     const t = makeOpener();
-    t.publisher.snapshot = { commit: 'b'.repeat(40), diff: SAMPLE_DIFF.replace('Acme logo', 'Acme logo!') };
+    t.publisher.snapshot = { ...t.publisher.snapshot, commit: 'b'.repeat(40), diff: SAMPLE_DIFF.replace('Acme logo', 'Acme logo!') };
     const r = await outcome(t.opener.open(makeRequest()));
     expect(r.failed).toBe('DIFF_MISMATCH');
     expect(t.github.sessionsOpened).toBe(0);
@@ -97,7 +97,7 @@ describe('DIFF_MISMATCH and diff binding', () => {
   it('catches a one-character change on the branch', async () => {
     for (const change of [(d: string) => d + ' ', (d: string) => d.replace('\n', '\r\n'), (d: string) => d.slice(0, -1)]) {
       const t = makeOpener();
-      t.publisher.snapshot = { commit: 'c'.repeat(40), diff: change(SAMPLE_DIFF) };
+      t.publisher.snapshot = { ...t.publisher.snapshot, commit: 'c'.repeat(40), diff: change(SAMPLE_DIFF) };
       expect((await outcome(t.opener.open(makeRequest()))).failed).toBe('DIFF_MISMATCH');
       expect(t.publisher.pushes).toEqual([]);
     }
@@ -106,7 +106,7 @@ describe('DIFF_MISMATCH and diff binding', () => {
   it('an approval for diff A cannot open a PR for diff B', async () => {
     const diffB = SAMPLE_DIFF + '+<p>sneaky</p>\n';
     const t = makeOpener();
-    t.publisher.snapshot = { commit: 'd'.repeat(40), diff: diffB };
+    t.publisher.snapshot = { ...t.publisher.snapshot, commit: 'd'.repeat(40), diff: diffB };
     // B on the branch, approval signed for A, and the request even carries B.
     const forged = { ...makeRequest({ diff: diffB }), approval: makeRequest().approval } as VerifiedOpenPrRequest;
     const r = await outcome(t.opener.open(forged));
@@ -114,7 +114,7 @@ describe('DIFF_MISMATCH and diff binding', () => {
     expect(t.publisher.pushes).toEqual([]);
     // And the other way: request says A (matches the approval), branch holds B.
     const t2 = makeOpener();
-    t2.publisher.snapshot = { commit: 'd'.repeat(40), diff: diffB };
+    t2.publisher.snapshot = { ...t2.publisher.snapshot, commit: 'd'.repeat(40), diff: diffB };
     expect((await outcome(t2.opener.open(makeRequest()))).failed).toBe('DIFF_MISMATCH');
     expect(t2.publisher.pushes).toEqual([]);
   });
@@ -261,6 +261,55 @@ describe('the approval nonce is consumed only after the PR opened', () => {
     t.github.existing = { number: 1, url: 'u' };
     await outcome(t.opener.open(makeRequest({ nonce: 'third' })));
     expect(t.github.closed).toBe(t.github.sessionsOpened);
+  });
+});
+
+describe('the base branch must not have moved since the sandbox was cut (remediation A5)', () => {
+  it('reads the remote base tip with the session token before it pushes anything', async () => {
+    const t = makeOpener();
+    await t.opener.open(makeRequest());
+    expect(t.publisher.baseReads).toEqual([{ repo: { owner: 'acme', name: 'site' }, baseBranch: 'main', token: FAKE_TOKEN }]);
+    expect(t.publisher.events).toEqual(['read-base', 'push']);
+  });
+
+  it('refuses with BASE_MOVED when the base branch is no longer the commit the sandbox was cut from: no push, no PR, nonce unused', async () => {
+    const t = makeOpener();
+    t.publisher.remoteBase = 'c'.repeat(40);
+    const req = makeRequest();
+    const r = await outcome(t.opener.open(req));
+    expect(r.failed).toBe('BASE_MOVED');
+    expect(r.message).toMatch(/main/);
+    expect(t.publisher.pushes).toEqual([]);
+    expect(t.github.created).toEqual([]);
+    expect(t.nonces.has(req.approval.nonce)).toBe(false);
+    expect(t.github.closed).toBe(1);
+  });
+
+  it('leaves the approval usable: once the base is the commit the run was cut from again, the same approval opens the PR', async () => {
+    const t = makeOpener();
+    const req = makeRequest();
+    t.publisher.remoteBase = 'c'.repeat(40);
+    await outcome(t.opener.open(req));
+    t.publisher.remoteBase = t.publisher.snapshot.baseCommit;
+    expect((await outcome(t.opener.open(req))).ok).toBeDefined();
+  });
+
+  it('fails the open, and pushes nothing, when the remote base cannot be read', async () => {
+    const t = makeOpener();
+    t.publisher.baseReadError = new ToolError('open_pr', 'PUSH_FAILED', 'could not read the base branch on the remote', true);
+    const r = await outcome(t.opener.open(makeRequest()));
+    expect(r.failed).toBe('PUSH_FAILED');
+    expect(t.publisher.pushes).toEqual([]);
+    expect(t.github.created).toEqual([]);
+  });
+
+  it('turns an unexpected error while reading the remote base into a tool failure that carries no token', async () => {
+    const t = makeOpener();
+    t.publisher.baseReadError = new Error(`boom ${FAKE_TOKEN}`);
+    const r = await outcome(t.opener.open(makeRequest()));
+    expect(r.failed).toBe('PUSH_FAILED');
+    expect(r.message).not.toContain(FAKE_TOKEN);
+    expect(t.publisher.pushes).toEqual([]);
   });
 });
 

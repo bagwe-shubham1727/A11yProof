@@ -271,3 +271,53 @@ describe('guard: dispatch of model-proposed calls', () => {
     expect(rawCallCount()).toBe(0);
   });
 });
+
+describe('guard: the scanner can ask whether the allow-list covers a request, without that being a denial (review finding R-02)', () => {
+  const ORIGIN = 'http://127.0.0.1:4173';
+  const PAGE_URL = `${ORIGIN}/demo/index.html`;
+  /** A scan that really ended on the page that was asked for, so the guard's own check of the result passes. */
+  const scanOfPage = () => makeScan([V1], { requestedUrl: PAGE_URL, finalUrl: PAGE_URL, redirectChain: [PAGE_URL] });
+  function guardWithPrefix(scanner: FakeScanner) {
+    const policy = createPermissionPolicy(makeConfig({ allowList: [{ origin: ORIGIN, pathPrefix: '/demo' }], targets: [{ url: `${ORIGIN}/demo/index.html`, viewports: [DESKTOP] }] }));
+    return guardTools({ scanner, editor: new FakeEditor(), rescanner: new FakeRescanner(() => makeRescan([])), prOpener: new FakePrOpener() }, policy, () => makeCtx());
+  }
+
+  it('hands the scanner an allowsRequest that follows the allow-list path prefix', async () => {
+    const answers: Record<string, boolean | undefined> = {};
+    const scanner = new FakeScanner((_req, hooks) => {
+      for (const u of [`${ORIGIN}/demo/site.css`, `${ORIGIN}/demo`, `${ORIGIN}/secret/data.json`, `${ORIGIN}/demo-evil/x`, `${ORIGIN}/demo/../secret/x`, 'https://evil.test/x']) {
+        answers[u] = hooks.allowsRequest?.(u);
+      }
+      return scanOfPage();
+    });
+    await guardWithPrefix(scanner).scan(scanReq(`${ORIGIN}/demo/index.html`));
+    expect(answers).toEqual({
+      [`${ORIGIN}/demo/site.css`]: true,
+      [`${ORIGIN}/demo`]: true,
+      [`${ORIGIN}/secret/data.json`]: false,
+      [`${ORIGIN}/demo-evil/x`]: false,
+      [`${ORIGIN}/demo/../secret/x`]: false,
+      'https://evil.test/x': false,
+    });
+  });
+
+  it('does not record a denial when the scanner asks: a page requesting an outside path is not a policy denial', async () => {
+    const scanner = new FakeScanner((_req, hooks) => {
+      hooks.allowsRequest?.(`${ORIGIN}/secret/data.json`);
+      return scanOfPage();
+    });
+    const guarded = guardWithPrefix(scanner);
+    await expect(guarded.scan(scanReq(`${ORIGIN}/demo/index.html`))).resolves.toBeDefined();
+    expect(guarded.denied()).toBeNull();
+  });
+
+  it('still records a denial when the scanner reports a navigation that is off the allow-list', async () => {
+    const scanner = new FakeScanner((_req, hooks) => {
+      hooks.checkNavigation(`${ORIGIN}/demo/index.html`, `${ORIGIN}/secret/data.json`);
+      return scanOfPage();
+    });
+    const guarded = guardWithPrefix(scanner);
+    await expect(guarded.scan(scanReq(`${ORIGIN}/demo/index.html`))).rejects.toBeInstanceOf(PolicyDeniedError);
+    expect(guarded.denied()).toMatchObject({ code: 'REDIRECT_NOT_ALLOW_LISTED' });
+  });
+});

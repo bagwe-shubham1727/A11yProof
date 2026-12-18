@@ -118,6 +118,23 @@ None of these belong in the repository, in a config file that is committed, in t
 
 "The agent holds public keys only" is true of the code. If the gate and the agent run as the same user on the same machine, the agent *process* could still read the gate's key file. For anything beyond local development run the gate as a different operating-system user, in a container, or on another machine, and give the agent no read access to the gate's key directory.
 
+## The base-branch check (added after step 3, ADR-0016)
+
+Before the opener pushes anything, it reads the tip of the base branch on the remote with `git ls-remote` (read-only, the same token header as the push, no GitHub API call) and compares it with the commit the sandbox was cut from. If they differ it stops with the tool error `BASE_MOVED`: nothing is pushed, no pull request is opened, and the approval is not used up. The fix was proved against the old base, so it may conflict or be out of date. The loop records `tool_failed` and the gate outcome is `open_failed`. What to do: run again on the current base and approve the new diff. A base branch that cannot be read is a `PUSH_FAILED`, also before any push.
+
+Limits: the base can still move in the short time between this check and the creation of the pull request, and on a busy repository any push to the base cancels an approved run. The branch protection described above is still the backstop. This was tested with fakes and with a real local git repository standing in for the remote; it has not been tried against GitHub.
+
+## Releasing a violation after its pull request was opened (added after step 3, ADR-0015)
+
+A violation that is in a pull request this ledger opened is not proposed again. Merging or closing the pull request does not lift that, because the ledger cannot see either. A person lifts it:
+
+```bash
+npx tsx src/cli/release.ts --ledger .a11yproof/ledger.jsonl --repo owner/name \
+  --proposal <proposal id from the pr_opened ledger entry> --by "Your Name" --reason "why it is safe to propose again"
+```
+
+It appends one `proposal_released` entry naming the proposal, the violation keys that proposal fixed, who and why. It refuses a proposal that was not opened, one in another repository and one already released. **The entry is not signed.** Anyone who can append to the ledger file can write one, which is the same trust as the ledger itself. No tool the model can reach calls it.
+
 ## What is intentionally not done
 
 - **No GitHub App was created, no real key exists, and nothing was run** against a site, a repository, the GitHub API or the model API. The opener's GitHub calls and git push are tested against fakes and a local bare repository only.

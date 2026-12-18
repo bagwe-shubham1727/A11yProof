@@ -4,7 +4,7 @@
  * Per step (one step charged per pass):
  *   observe  scan the working branch's page (first pass: baseline) through the guard; record it.
  *   stop?    evaluateStop(...). Clean, refusal or budget ends the run.
- *   decide   eligible = violations minus ledger refusals, abandoned, over-attempted. The model picks one.
+ *   decide   eligible = violations minus ledger refusals, violations already in an opened PR, abandoned, over-attempted. The model picks one.
  *            A "done" claim is recorded as ignored and the step is spent.
  *   act      the model proposes a tool call; it goes through guard.dispatch. Must be `edit`.
  *   verify   rescan through the guard, judgeFix. Fail: reset the branch, record, maybe abandon.
@@ -19,7 +19,7 @@
 import { hashDiff, verifyApproval } from './approval';
 import { canAfford, chargeBudget, createBudget } from './budget';
 import { PolicyDeniedError, ToolError } from './errors';
-import { consumedNonces, findRefusal } from './ledger';
+import { consumedNonces, findOpenProposal, findRefusal } from './ledger';
 import { createPermissionPolicy, guardTools, verifyContext } from './policy';
 import { buildPrBody, buildPrTitle } from './pr-text';
 import { RunConfigSchema, SignedDecisionSchema } from './schemas';
@@ -80,7 +80,41 @@ function toView(v: Violation): AgentViolationView {
   };
 }
 
+/** What the wrapper needs to know about a run that is in progress, if the body throws. */
+interface LiveRun {
+  runId?: string;
+  used?: () => { stepsUsed: number; usdMicrosUsed: number };
+  stopped?: boolean;
+}
+
+/**
+ * Runs the loop. If anything unexpected escapes (a bug, a corrupt ledger, an adapter that threw something that
+ * is not a `ToolError`), the ledger gets a `run_aborted` entry and the very same error is rethrown. This is not
+ * a stop reason and it does not make the run look finished (CONTRACT.md sections 1 and 2.6, ADR-0017).
+ * If the append itself fails, the original error still wins.
+ */
 export async function runLoop(deps: LoopDeps, rawConfig: RunConfig): Promise<RunResult> {
+  const live: LiveRun = {};
+  try {
+    return await runLoopBody(deps, rawConfig, live);
+  } catch (e) {
+    if (live.runId !== undefined && !live.stopped) {
+      const isError = e instanceof Error;
+      await deps.ledger
+        .append({
+          type: 'run_aborted',
+          runId: live.runId,
+          errorName: clip(isError ? e.name || 'Error' : 'NonError', 100),
+          message: clip(isError ? e.message : String(e), 500),
+          ...(live.used?.() ?? { stepsUsed: 0, usdMicrosUsed: 0 }),
+        })
+        .catch(() => undefined);
+    }
+    throw e;
+  }
+}
+
+async function runLoopBody(deps: LoopDeps, rawConfig: RunConfig, live: LiveRun): Promise<RunResult> {
   // Nothing happens before the config is valid. There are no defaults for the caps.
   const config = RunConfigSchema.parse(rawConfig) as unknown as RunConfig;
   const { ledger, clock, ids, agent, gate } = deps;
@@ -106,6 +140,8 @@ export async function runLoop(deps: LoopDeps, rawConfig: RunConfig): Promise<Run
   const rec = (entry: WithoutRunId) => ledger.append({ ...entry, runId } as NewLedgerEntry);
 
   let budget: BudgetState = createBudget(config.budget);
+  live.runId = runId;
+  live.used = () => ({ stepsUsed: budget.stepsUsed, usdMicrosUsed: budget.usdMicrosUsed });
   let step = 0;
   let stop: StopReason | null = null;
   let denialRecorded = false;
@@ -270,10 +306,11 @@ export async function runLoop(deps: LoopDeps, rawConfig: RunConfig): Promise<Run
       seen.add(v.key);
       if (abandoned.has(v.key)) continue;
       if (findRefusal(entries, { repo, violationKey: v.key })) continue;
+      if (findOpenProposal(entries, { repo, violationKey: v.key })) continue; // already in an opened PR: only a person's release lifts it
       eligible.push(v);
     }
     if (eligible.length === 0) {
-      stop = { kind: 'refusal', cause: 'nothing_eligible', detail: 'every remaining violation was refused or abandoned' };
+      stop = { kind: 'refusal', cause: 'nothing_eligible', detail: 'every remaining violation was refused, abandoned, or is already in an opened pull request' };
       break;
     }
 
@@ -632,6 +669,7 @@ export async function runLoop(deps: LoopDeps, rawConfig: RunConfig): Promise<Run
   const finalStop = stop as StopReason | null;
   if (finalStop === null) throw new Error('the loop ended without a stop reason');
   await rec({ type: 'run_stopped', reason: finalStop, stepsUsed: budget.stepsUsed, usdMicrosUsed: budget.usdMicrosUsed });
+  live.stopped = true;
 
   return { runId, stop: finalStop, gate: gateOutcome, pullRequest, verifiedFixes: fixedKeys.length, budget };
 }

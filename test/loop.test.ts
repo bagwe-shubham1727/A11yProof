@@ -6,10 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { ToolError } from '../src/errors';
 import { runLoop } from '../src/loop';
 import { LedgerEntrySchema } from '../src/schemas';
-import { artifact, DESKTOP, makeScan, makeViolation, MOBILE, PAGE, SANDBOX_ID, V1, V2, V3, WORKING_BRANCH } from './support/builders';
+import { artifact, DESKTOP, makeScan, makeViolation, MOBILE, PAGE, REPO, SANDBOX_ID, V1, V2, V3, WORKING_BRANCH } from './support/builders';
 import { FakeEditor, goodEdit } from './support/fakes';
 import { ROGUE_KEYS, oracleHashDiff } from './support/oracle';
-import { makeWorld, priorRefusal, type World } from './support/world';
+import { releaseProposal } from '../src/release';
+import { makeWorld, priorOpenedProposal, priorRefusal, priorRelease, type World } from './support/world';
 
 const GOOD_EDITS = [
   { path: 'index.html', find: '<img src="logo.png">', replace: '<img src="logo.png" alt="Acme logo">' },
@@ -532,6 +533,9 @@ describe('the human gate', () => {
     const w = await makeWorld({ gate: { nonce: 'fixed-nonce' } });
     const first = await runLoop(w.deps, w.config);
     expect(first.gate).toBe('approved');
+    // Since remediation A4 a violation in an opened PR is not proposed again, so a person releases it first.
+    // That puts the same violation, and the replayed approval, in front of the nonce check again.
+    await releaseProposal(w.ledger, { repo: REPO, proposalId: w.ledger.ofType('pr_opened')[0]!.proposalId, releasedBy: 'shubham', reason: 'test: propose it again' });
     const second = await runLoop(w.deps, w.config);
     expect(second.gate).toBe('rejected');
     expect(w.ledger.ofType('approval_rejected').map((e) => e.reason)).toEqual(['NONCE_REPLAYED']);
@@ -605,6 +609,112 @@ describe('memory: a fix a person already refused is never retried', () => {
     const w = await makeWorld({ seed: [priorRefusal({ violationKeys: [V1.key], decision: 'defer' })] });
     const result = await w.run();
     expect(result.gate).toBe('approved');
+  });
+});
+
+describe('memory: a violation already in an opened pull request is not proposed again (remediation A4)', () => {
+  it('does not show it to the model, opens nothing, and stops with nothing eligible', async () => {
+    const w = await makeWorld({ seed: priorOpenedProposal({ violationKeys: [V1.key], proposalId: 'proposal_open', prNumber: 31 }) });
+    const result = await w.run();
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
+    if (result.stop.kind === 'refusal') expect(result.stop.detail).toMatch(/opened pull request/);
+    expect(w.agent.decideInputs).toHaveLength(0);
+    expect(w.editor.applyCalls).toHaveLength(0);
+    expect(w.prOpener.calls).toHaveLength(0);
+  });
+
+  it('works on the other violations and shows the model only those', async () => {
+    const w = await makeWorld({ baseline: [V1, V2], seed: priorOpenedProposal({ violationKeys: [V1.key] }) });
+    await w.run();
+    expect(w.agent.decideInputs[0]!.eligible.map((v) => v.key)).toEqual([V2.key]);
+  });
+
+  it('carries over to the next run: a PR opened by run 1 blocks the same violation in run 2', async () => {
+    const w = await makeWorld();
+    const first = await w.run();
+    expect(first.gate).toBe('approved');
+    const decideCallsAfterFirst = w.agent.decideInputs.length;
+    const second = await w.run();
+    expect(second.runId).not.toBe(first.runId);
+    expect(second.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
+    expect(w.agent.decideInputs).toHaveLength(decideCallsAfterFirst);
+    expect(w.prOpener.calls).toHaveLength(1);
+  });
+
+  it('proposes it again after a person explicitly releases the proposal', async () => {
+    const w = await makeWorld({ seed: [...priorOpenedProposal({ violationKeys: [V1.key] }), priorRelease({ violationKeys: [V1.key] })] });
+    const result = await w.run();
+    expect(result.gate).toBe('approved');
+    expect(w.agent.decideInputs).toHaveLength(1);
+  });
+
+  it('does not let a pull request opened in another repo block this one', async () => {
+    const w = await makeWorld({ seed: priorOpenedProposal({ violationKeys: [V1.key], repo: { owner: 'acme', name: 'other-site' } }) });
+    const result = await w.run();
+    expect(result.gate).toBe('approved');
+  });
+});
+
+describe('an unexpected exception is recorded in the ledger, then propagates (remediation A2)', () => {
+  const crash = (error: unknown) => ({ decide: () => { throw error; } });
+
+  it('writes run_aborted as the last entry, keeps the original error, and rethrows that same error', async () => {
+    const boom = new TypeError('adapter blew up');
+    const w = await makeWorld({ agent: crash(boom) });
+    await expect(w.run()).rejects.toBe(boom);
+    const last = w.ledger.entries.at(-1)!;
+    expect(last).toMatchObject({ type: 'run_aborted', errorName: 'TypeError', message: 'adapter blew up' });
+    expect(w.ledger.ofType('run_aborted')).toHaveLength(1);
+    expect(w.ledger.ofType('run_stopped')).toHaveLength(0);
+    expect(w.ledger.entries.map((e) => e.seq)).toEqual(w.ledger.entries.map((_, i) => i));
+  });
+
+  it('records the budget used up to the crash, so the spend is not lost', async () => {
+    const w = await makeWorld({ agent: crash(new Error('x')) });
+    await expect(w.run()).rejects.toThrow('x');
+    const aborted = w.ledger.ofType('run_aborted')[0]!;
+    const charged = w.ledger.ofType('budget_charged');
+    expect(aborted.stepsUsed).toBe(charged.at(-1)!.stepsUsedTotal);
+    expect(aborted.usdMicrosUsed).toBe(charged.at(-1)!.usdMicrosUsedTotal);
+  });
+
+  it('records something that is not an Error too, and still rethrows it unchanged', async () => {
+    const w = await makeWorld({ agent: crash('plain string') });
+    await expect(w.run()).rejects.toBe('plain string');
+    expect(w.ledger.ofType('run_aborted')[0]).toMatchObject({ errorName: 'NonError', message: 'plain string' });
+  });
+
+  it('clips a very long message so one bad error cannot bloat the ledger', async () => {
+    const w = await makeWorld({ agent: crash(new Error('y'.repeat(5000))) });
+    await expect(w.run()).rejects.toThrow();
+    expect(w.ledger.ofType('run_aborted')[0]!.message).toHaveLength(500);
+  });
+
+  it('does not let a failing ledger append hide the original error', async () => {
+    const w = await makeWorld({ agent: crash(new Error('the real problem')) });
+    const append = w.ledger.append.bind(w.ledger);
+    w.ledger.append = async (entry) => {
+      if (entry.type === 'run_aborted') throw new Error('ledger is down too');
+      return append(entry);
+    };
+    await expect(w.run()).rejects.toThrow('the real problem');
+  });
+
+  it('writes nothing when the config is invalid: no run started, so there is no run to abort', async () => {
+    const w = await makeWorld();
+    await expect(runLoop(w.deps, { ...w.config, budget: undefined } as never)).rejects.toThrow();
+    expect(w.ledger.entries).toHaveLength(0);
+  });
+
+  it('does not abort a run that already wrote run_stopped, and a normal run never writes run_aborted', async () => {
+    const w = await makeWorld();
+    await w.run();
+    expect(w.ledger.ofType('run_stopped')).toHaveLength(1);
+    expect(w.ledger.ofType('run_aborted')).toHaveLength(0);
+    const denied = await makeWorld({ baseline: [V1], agent: { act: () => ({ kind: 'tool_call', call: { tool: 'git_push', args: {} } }) } });
+    await denied.run();
+    expect(denied.ledger.ofType('run_stopped')).toHaveLength(1);
+    expect(denied.ledger.ofType('run_aborted')).toHaveLength(0);
   });
 });
 
