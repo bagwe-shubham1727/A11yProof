@@ -99,7 +99,7 @@ The ten documents of Chapter 15, in the order of the assignment. Some are drafts
 | 9 | audit-note | [docs/09-audit-note.md](docs/09-audit-note.md) | draft; judgments and the sign-off are the author's |
 | 10 | transfer-reflection | [docs/10-transfer-reflection.md](docs/10-transfer-reflection.md) | **not written; the author writes it** |
 
-Also here: [docs/CONTRACT.md](docs/CONTRACT.md) (the contract the tests encode), [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 to ADR-0019), [docs/STEP-1.md](docs/STEP-1.md) to [docs/STEP-3.md](docs/STEP-3.md) (how each build step was run), [docs/SOURCES.md](docs/SOURCES.md) (where the film's figures come from), [SOURCES.md](SOURCES.md) (what was used, written and contributed by Claude), [FRICTIONAL.md](FRICTIONAL.md), [STRANGER-RUN.md](STRANGER-RUN.md), [CLAUDE.md](CLAUDE.md) (the project rules), [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) (every saved evidence file with its checksum).
+Also here: [docs/CONTRACT.md](docs/CONTRACT.md) (the contract the tests encode), [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 to ADR-0020), [docs/STEP-1.md](docs/STEP-1.md) to [docs/STEP-3.md](docs/STEP-3.md) (how each build step was run), [docs/SOURCES.md](docs/SOURCES.md) (where the film's figures come from), [SOURCES.md](SOURCES.md) (what was used, written and contributed by Claude), [FRICTIONAL.md](FRICTIONAL.md), [STRANGER-RUN.md](STRANGER-RUN.md), [CLAUDE.md](CLAUDE.md) (the project rules), [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) (every saved evidence file with its checksum).
 
 ## Changes after step 3
 

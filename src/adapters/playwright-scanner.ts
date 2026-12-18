@@ -6,6 +6,9 @@
  *   aborts the request and the scan; the guard then throws the denial whatever this adapter returns.
  * - Redirects are followed by this adapter, one hop at a time, never by the browser (see `followAndFulfill`):
  *   the browser does not call the route handler for the hops it follows itself.
+ * - A redirect may not change the origin of an iframe or a subresource: the final response is fulfilled under
+ *   the URL first requested, so a cross-origin target would reach the page as same-origin, past CORS. Such a
+ *   redirect is refused before its target is requested (ADR-0020).
  * - It loads exactly the URL it is given. It never follows links and never crawls.
  * - Iframe navigations go through the same check as top-level ones: a frame on an origin the allow-list does
  *   not accept is refused and ends the scan.
@@ -177,8 +180,13 @@ export class PlaywrightScanner implements ScannerTool {
           await route.abort('blockedbyclient');
           return;
         }
-        // Subresources too: a redirect must not take the browser anywhere that was not judged.
-        await followAndFulfill(route, url, async (next) => (await decideSubresource(next, allowedOrigins, resolve, hooks.allowsRequest)).allowed);
+        // Subresources too: a redirect must not take the browser anywhere that was not judged. Nor to another
+        // origin: the final response is served under the first URL, so the page would read it as its own.
+        await followAndFulfill(
+          route,
+          url,
+          async (next) => originOf(next) === originOf(url) && (await decideSubresource(next, allowedOrigins, resolve, hooks.allowsRequest)).allowed,
+        );
       });
 
       let response;

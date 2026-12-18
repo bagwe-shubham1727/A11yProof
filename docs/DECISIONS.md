@@ -459,3 +459,25 @@ The policy judged the structure of an edit (branch, sandbox, path, extension, si
 - The path rule is deliberately conservative: a legitimate path with `;` or an encoded dot under a prefix rule is refused, and the owner would have to use a rule without a prefix.
 - Tests: `test/adapters/browser-isolation.test.ts` (redirect chains on navigations, iframes and subresources, in real Chromium; the red run showed the chain bypass and the same-origin escape), `test/policy.scan.test.ts`, `test/network-policy.test.ts`, `test/guard.test.ts`, `test/static-server.test.ts`.
 
+## ADR-0020: A subresource redirect may not change origin
+
+**Status:** accepted, 2026-12-18. A post-implementation security decision, not part of the original architecture: it arose from an automated security review of the WIP checkpoint commit `da6bcd3` on 2026-12-18 and changes code written under ADR-0019. The original design is ADR-0006 (redirects checked by hand); the first remediation is ADR-0019 (the scanner follows every hop itself); this ADR closes a gap that ADR-0019 left in the subresource branch.
+
+### Context
+
+Under ADR-0019 the scanner follows a subresource's redirects itself and then fulfills the browser's request with the final response. The fulfilled response keeps the URL the browser first asked for. For iframes, ADR-0019 already refused a redirect that changes the frame's origin. For subresources, each hop was judged only by `decideSubresource`, which allows any origin the run may load. So a page script could request a URL on its own origin that redirects to another origin the run may load, and read that origin's response as if it were its own, past the browser's same-origin and CORS rules. The response is fetched from the machine running the scanner, so what this exposes depends on what that machine can reach on origins the run may load. Cross-origin images and stylesheets served this way would also be readable through canvas and CSSOM.
+
+Observed in real Chromium with the opt-in browser test (2026-12-18): before the change, the page's script read the second origin's JSON through its own `/api` address and sent it back to its own server. After the change, the request failed and the second origin was not contacted for the data.
+
+### Decision
+
+In the subresource branch of the scanner's route handler, a redirect target is requested only if it has the same origin as the URL first requested **and** `decideSubresource` allows it. Otherwise the request is aborted before the target is fetched. This mirrors the iframe rule from ADR-0019. Top-level navigations are unchanged: they are re-navigated hop by hop, so the page's URL and origin stay truthful.
+
+### Consequences
+
+- **Behavior change:** a legitimate cross-origin asset redirect (a CDN or image-host hop, for example) now fails closed. The asset does not load, which may show as a layout difference.
+- **Limitations:**
+  - Only the script-request route (XHR) is tested. Images, stylesheets and fonts take the same code path but have no test of their own.
+  - A cross-origin request with no redirect is still fulfilled under its own URL and relies on the browser's CORS rules; that was not tested here.
+  - Unchanged and still open: R-01 (navigation hosts are not checked for private resolved addresses), DNS rebinding, and unrestricted public egress (CONTRACT.md section 3.1).
+- Tests: `test/adapters/browser-isolation.test.ts` ("does not serve another origin under the page’s own address"), opt-in with `A11YPROOF_ADAPTER_BROWSER=1`.

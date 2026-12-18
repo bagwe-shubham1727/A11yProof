@@ -291,6 +291,35 @@ describe.skipIf(!BROWSER_TESTS)('the scanner: what a page may reach', () => {
       await settle();
       expect(probe.hits).toEqual([]);
     });
+
+    it('does not serve another origin under the page’s own address: a same-origin request redirected cross-origin is refused', async () => {
+      // A second origin the run may load (it is allow-listed and the page frames it), holding data the page's
+      // script must not be able to read: its responses carry no CORS header.
+      const other = await recorder({
+        '/frame.html': page(''),
+        '/data.json': { type: 'application/json', body: '"cross-origin-secret"' },
+      });
+      // The iframe's onload runs before the page's load event, and synchronous XHR finishes inside it, so the
+      // attempt is over before the scan ends. It reports what it read, or that the read was refused.
+      const attempt =
+        "try{var x=new XMLHttpRequest();x.open('GET','/api',false);x.send();var r=new XMLHttpRequest();r.open('GET','/report/'+encodeURIComponent(x.responseText),false);r.send()}" +
+        "catch(e){var f=new XMLHttpRequest();f.open('GET','/report/refused',false);f.send()}";
+      const site = await recorder({
+        '/index.html': page(`<iframe title="other" src="${other.origin}/frame.html" onload="${attempt}"></iframe>`),
+        '/api': { redirectTo: `${other.origin}/data.json` },
+      });
+      const covered = (to: string) => [site.origin, other.origin].some((o) => to === o || to.startsWith(o + '/'));
+      const hooks: ScanHooks = {
+        checkNavigation: (_f, to) => (covered(to) ? { allowed: true } : { allowed: false, code: 'REDIRECT_NOT_ALLOW_LISTED', message: 'off the list' }),
+        allowsRequest: covered,
+      };
+      await scan(`${site.origin}/index.html`, hooks);
+      await settle();
+      expect(other.hits).toContain('/frame.html'); // the second origin really was allowed
+      expect(site.hits.filter((h) => h.includes('cross-origin-secret'))).toEqual([]);
+      expect(other.hits).not.toContain('/data.json');
+      expect(site.hits).toContain('/report/refused');
+    });
   });
 
   it('does not let a popup reach another origin', async () => {
