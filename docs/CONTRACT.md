@@ -164,6 +164,8 @@ There is no automatic retry inside a call. The only retry is the next step, whic
 
 An unexpected exception (a bug, a corrupt ledger, an adapter that threw something that is not a `ToolError`, a failing `reset` or `currentDiff`) is not hidden and is not a stop reason. `runLoop` catches it once it has a run id, appends a **`run_aborted`** entry (error name, clipped message, steps and dollars used so far) and **rethrows the very same error** (ADR-0017, which partly supersedes the "known limit" that step 2 kept in ADR-0008). A run that already wrote `run_stopped` is not aborted afterwards, and nothing is written if the config was invalid, because no run started. If the append itself fails (for example the ledger is the thing that broke), the original error still propagates and the ledger simply ends without a final entry, which readers must treat as an aborted run.
 
+The `a11yproof` entry point (R3, 2026-12-20, `src/cli/finish.ts`) catches the rethrown error only after `runThenClose` has closed the browser, so the ledger entry and the cleanup above are unchanged. `reportRun` prints one `run failed: …` line from `failureLine` and returns exit status 1; a run that returns gives exit status 0, whatever its stop reason. The line never holds the error object, a stack, the request or the response headers. For a model API error it gives only the status, the error class and type, and the request id; for HTTP 401 it names `ANTHROPIC_API_KEY` without its value. Other errors give their name and message, clipped to 500 characters with control characters removed. The API key and the gate submit token are replaced by `[redacted]` wherever they appear. This applies to the terminal line only: the `run_aborted` message in the ledger is stored as before, clipped but not redacted. A failure before the run starts, while the entry point builds its adapters, is outside this boundary.
+
 ---
 
 ## 3. Permission policy (in code, not in the prompt)
@@ -249,7 +251,7 @@ Every entry carries `schemaVersion: 1`, `seq` (strictly increasing across runs),
 | `violation_abandoned` | attempts hit the cap | violationKey, attempts |
 | `gate_requested` | the review package was sent | proposalId, diffHash, violationKeys |
 | `gate_timeout` | nobody answered | proposalId |
-| `human_decision` | a verified decision arrived | proposalId, repo, decision, diffHash, **violationKeys**, approverId, nonce, keyId, signature |
+| `human_decision` | a verified decision arrived | proposalId, repo, decision, diffHash, **violationKeys**, approverId, nonce, keyId, signature, decidedAt, and the signed headBranch, baseBranch and expiresAt (optional: entries written before 2026-12-20 lack them, and they are not filled in afterwards; the three are recorded together or not at all), so the signature can be checked from the entry alone with the entry's `runId`. Older versions of A11yProof reject a ledger that holds such an entry, because entries are strict objects |
 | `approval_rejected` | a decision failed verification | proposalId, reason (an `ApprovalFailure`) |
 | `pr_opened` | the PR exists | prNumber, prUrl, diffHash, **approvalNonce** |
 | `proposal_released` | a person lifted the block on an opened proposal (section 4.2) | proposalId, repo, violationKeys, releasedBy, reason |
@@ -311,6 +313,7 @@ Not stops: a tool failure, a failed verification, a deferral, a gate timeout, a 
 - Money is an integer count of **micro-USD**, so sums never drift (ten charges of 100,000 is exactly 1,000,000).
 - **Pre-flight:** before each model call the loop checks `usdMicrosUsed + reserve <= maxUsdMicros` (`canAfford`). If not, no call is made and the run stops (`dollars`).
 - **Overshoot** (applies to `decide` and to `act` alike): if a call costs more than its reserve and lands on or over the cap, the actual cost is charged and recorded, the output of that call is **not used**, and the run stops. Spend can exceed the cap only by that one call's overshoot, and the ledger shows it.
+- **One act, one reserve** (made explicit 2026-12-20, audit finding A-3): an `act` may take several model turns (`read_file`, then `edit`) after its one pre-flight check. The entry point gives the agent the reserve as its per-act limit (`maxUsdMicrosPerCall`), so once the act's turns have spent the reserve, no further turn starts. Each turn therefore starts while spend is still under the cap, and the overshoot bound above holds. Before this, the entry point set no per-act limit and one act could start further turns past the cap (in a test, three reserves over it). The rule itself is unchanged; the code now keeps it. An act cut short this way returns a done claim with what it has, the same as an act that reaches its turn limit (4 by default), and the loop records it like any other claim (`agent_claim_ignored`, one attempt spent, ADR-0021). In the real-model runs of 2026-12-20 the reserve was 1,700,000 micro-USD and a whole act cost between 21,284 and 28,384, so this limit would have cut none of them short.
 - A step is charged when it starts. The pilot's real numbers are chosen per run in config and are not part of this contract; a sensible starting point for development is a few steps and a couple of dollars.
 
 ---
@@ -452,7 +455,7 @@ No value has been chosen and none has been measured. What is fixed is the proced
 | Ledger storage and format | JSON Lines in one file. Each append takes a lock file, reads the last `seq`, writes one whole line and fsyncs, so concurrent runs never interleave and `seq` rises across runs. A damaged or torn ledger is refused, never skipped. | ADR-0004, `src/adapters/file-ledger.ts` |
 | Sandbox provisioning and editor | One fresh git clone per run, one branch `a11yproof/<runId>`, git hooks off, no symlinks, no push. The editor re-checks branch and sandbox itself. | ADR-0005, `src/adapters/git-sandbox.ts` |
 | Scanner and re-scanner | Playwright (Chromium) with axe-core. Every redirect hop is checked by fetching it without following it. The re-scan serves the sandbox working tree on a local port and blocks all other network. | ADR-0006, `src/adapters/playwright-*.ts` |
-| Screenshot comparison | Per-pixel compare of full-page screenshots, per-channel tolerance, boxes of the changed nodes excluded, a size change counts as a difference. `maxLayoutDiffRatio` stays a config value, to be calibrated on the development set only. No value has been chosen or measured. | ADR-0006, `src/adapters/pixel-diff.ts` |
+| Screenshot comparison | Per-pixel compare of full-page screenshots, per-channel tolerance, boxes of the changed nodes excluded (except a whole-page `html` or `body` target, since 2026-12-20, A-4, section 12), a size change counts as a difference. `maxLayoutDiffRatio` stays a config value, to be calibrated on the development set only. No value has been chosen or measured. | ADR-0006, `src/adapters/pixel-diff.ts` |
 | Claude API adapter and `usageUsdMicros` | Messages API with tool use, `tool_choice: auto`, cost from the token counts in `usage` times a per-model price table, rounded up to whole micro-USD. | ADR-0007, `src/adapters/claude-agent.ts`, `src/adapters/pricing.ts` |
 | Prompt wording | Fixed system messages in `src/prompt.ts`; the fencing rules in section 3.5 are unchanged. | ADR-0008 |
 | Gate service | A local web page in its own process on loopback, with a pure handler. Signs only a displayed diff, needs verified evidence to approve. | ADR-0009, `src/gate/`, `src/adapters/gate-server.ts` |
@@ -494,3 +497,19 @@ Checked with fixture tests and, for the gate, a real Chromium on 127.0.0.1. One 
 | Decisions from a real browser | The review page is sent with `Referrer-Policy: same-origin` so the decision form carries the gate's origin (under `no-referrer` Chromium sent `Origin: null` and every decision was refused). A decision POST must carry an Origin that is exactly the gate's own; a missing, `null` or foreign one is refused | ADR-0022, `src/gate/http.ts`, `test/adapters/gate-browser.test.ts`, `test/gate.http.test.ts` |
 
 No ledger entry type, stop reason, failure code or approval format changed.
+
+After the stranger run (R3, 2026-12-20), checked with fixture tests and once with the real entry point against a local HTTP 401 stub:
+
+| Item | Decision | Where |
+|---|---|---|
+| A run that throws | The entry point prints one sanitized line and exits with status 1, after `run_aborted` is written and the browser is closed (section 2.6) | `src/cli/finish.ts`, `src/cli/a11yproof.ts`, `test/cli-finish.test.ts`, `test/adapters/cli-exit.test.ts` |
+| Signed fields in `human_decision` | New entries also record the signed `headBranch`, `baseBranch` and `expiresAt` (section 4). Additive and optional: older entries stay readable and are not back-filled; older code cannot read new entries. No entry type, stop reason, failure code or approval format changed | `src/schemas.ts`, `src/loop.ts`, `test/human-decision-record.test.ts` |
+
+After the final security audit (2026-12-20), four findings fixed. Each test was written after the code and fails against the previous code. No entry type, stop reason, failure code, approval format or budget rule changed:
+
+| Item | Before | Now | Where |
+|---|---|---|---|
+| A-1: re-scan static server | A symlink was refused only as the last path component, so a committed directory symlink (`link -> /elsewhere`) let a file outside the sandbox be served to the re-scan | The real path is resolved; only a regular file inside the sandbox root and outside `.git` is served, and that resolved path is what is read. In-root symlinks still work | ADR-0006, `src/adapters/static-server.ts`, `test/static-server.test.ts` |
+| A-2: the exact diff | `git diff` honoured a repository's `-diff` attribute, so the reviewer could be shown `Binary files … differ` instead of the edited lines, and that text was hashed and signed | `DIFF_FLAGS` include `--text`, for the editor's diff, the gate's diff and the opener's diff alike. Normal diffs and their hashes are byte-identical | ADR-0005, `src/adapters/git-sandbox.ts`, `test/adapters/git-sandbox.test.ts` |
+| A-3: one act, one reserve | The entry point set no per-act limit, so one `act` could start more paid turns after its single pre-flight check | The entry point passes `reserveUsdMicrosPerModelCall` as `maxUsdMicrosPerCall` (section 5.1) | ADR-0007, `src/cli/a11yproof.ts`, `test/act-budget.test.ts` |
+| A-4: whole-page layout | For a target of `html` or `body`, the mask covered the whole page and the layout ratio was always 0 | Whole-page targets (`html`, `body`, `:root`, `html > body`, also as the last part of a frame path) are not masked; element targets still are | ADR-0006, `src/adapters/pixel-diff.ts`, `src/adapters/playwright-rescanner.ts`, `test/layout-mask.test.ts`, `test/adapters/browser.test.ts` |

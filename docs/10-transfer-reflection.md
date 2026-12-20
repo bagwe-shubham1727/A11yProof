@@ -41,8 +41,10 @@ Compare the four options against the same criteria first, then choose. The evide
 
 Facts that bear on the choice (from the record, not a recommendation):
 
-- No real website or maintainer-owned project repository has been scanned. The only real-model runs are two PF-04 runs on 2026-12-20 (`claude-opus-5-5`), against a synthetic page served locally from a private throwaway repository ([07-evidence.md](07-evidence.md)). The film's figures are targets.
-- Consent from any maintainer does not exist; the pilot and the GitHub App are not set up.
+- No real website or maintainer-owned project repository has been scanned. The only real-model runs are five runs on 2026-12-20 (`claude-opus-5-5`): three PF-04 runs and two human-gate runs, all against synthetic pages served locally from a private throwaway repository ([07-evidence.md](07-evidence.md)). In the approval run the GitHub App opened pull request #1 into a fixture branch of that throwaway repository; it is open and unmerged. The film's figures are targets.
+- **The evaluation was not done.** The development and held-out pages planned in `eval/manifest.json` (nine planted failures, PF-01 to PF-09) were never built, so no fix rate, regression rate or acceptance rate exists. The planted failures exist only as fixture tests.
+- Consent from any maintainer does not exist; the pilot is not set up, and the GitHub App is installed only on the private throwaway repository.
+- One independent stranger run (2026-12-20, agent-driven: the reviewer operated Claude Code on their own machine) reproduced the default suite from a fresh clone of `9a3fad2`, needed git 2.28 or later for the adapter tests, and made one real-model run on the reviewer's own synthetic page. The reviewer approved it, and the reviewer's own GitHub App opened a pull request in the reviewer's own test repository, left open ([STRANGER-RUN.md](../STRANGER-RUN.md)). It is one more single run, not a rate, and not a maintainer's repository.
 - Ten review findings are open ([09-audit-note.md](09-audit-note.md)); two of them (A-R01 and A-R03) are Medium.
 - The agent cannot merge and cannot open a pull request without a signed approval; a refusal is permanent.
 - A "narrower" system the record already supports: scanning and fixing synthetic local pages only, with the gate, and no pull request opened anywhere.

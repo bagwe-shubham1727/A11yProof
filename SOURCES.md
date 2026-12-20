@@ -6,7 +6,7 @@ What was used, what the author wrote, and what Claude contributed. Third-party l
 
 | Thing | Version | Licence | What for |
 |---|---|---|---|
-| `@anthropic-ai/sdk` | 1.19.0 | Apache-2.0 | the Claude adapter (tested against a stub client; no live call has been made) |
+| `@anthropic-ai/sdk` | 1.19.0 | Apache-2.0 | the Claude adapter (tested against a stub client; live calls were made only in the five real-model runs of 2026-12-20, see [docs/07-evidence.md](docs/07-evidence.md)) |
 | `playwright` | 1.63.0 | Apache-2.0 | scanner and re-scanner. This is the package the code imports (`src/adapters/browser-common.ts`). It resolves its own nested `playwright-core` 1.63.0, whose `browsers.json` maps to Chromium headless shell 153.0.8010.12 |
 | `playwright-core` (separate top-level copy) | 1.65.2 | Apache-2.0 | installed only because `@axe-core/playwright` lists `playwright-core` as a peer dependency, and used there for TypeScript types only. This project does not import it and `@axe-core/playwright` does not load it at run time. It is not the version that ran the browser |
 | `axe-core`, `@axe-core/playwright` | 4.14.1 | MPL-2.0 | the accessibility checks; used unmodified as dependencies |
@@ -31,12 +31,13 @@ The choice of project and its brief; the one prediction the premortem is built a
 
 ## What Claude contributed
 
-Claude (Anthropic) through Claude Code, in sessions between 2026-12-09 and 2026-12-18:
+Claude (Anthropic) through Claude Code, in sessions between 2026-12-09 and 2026-12-20:
 
-- **Everything in `src/` and `test/`**: the contract tests (written before the code, step 1), the loop, the policy, the ledger, the adapters, the gate and the PR opener (steps 2 and 3), and every fix since, each written test-first.
+- **Everything in `src/` and `test/`**: the contract tests (written before the code, step 1), the loop, the policy, the ledger, the adapters, the gate and the PR opener (steps 2 and 3), and every fix since, each written test-first except the two R3 fixes and the four audit fixes (A-1 to A-4) of 2026-12-20, whose tests were written after the code.
 - **Documents:** the contract ([docs/CONTRACT.md](docs/CONTRACT.md)), the decision records ([docs/DECISIONS.md](docs/DECISIONS.md)), the step guides, the premortem's scenarios, remediation and execution record ([docs/PREMORTEM.md](docs/PREMORTEM.md)), and the drafts of the ten packet documents, this file, the README and the FRICTIONAL and STRANGER-RUN scaffolds.
 - **Reviews:** a read-only review of the remediation, an experiment that exposed the redirect-chain bypass, and the running and saving of the outputs in [docs/evidence/](docs/evidence/MANIFEST.md).
-- **Not Claude's:** the prediction sentence; the approvals; the ship, narrow, defer or stop decision; the reflection; the sign-off; any recording; any stranger.
+- **On 2026-12-20:** the fixes recorded in ADR-0021 and ADR-0022 and the entry-point fix (`src/cli/finish.ts`), each with its tests; the configs, fixture pages and scripts of the five real-model runs, and the checks before and after each; the saved verification bundles in [docs/evidence/](docs/evidence/MANIFEST.md); and the documentation of those runs. After the stranger run, the two R3 fixes (the entry point's one-line report of a run that throws, and the signed fields kept in `human_decision`), their tests, and the documentation of them. After the final audit, the four approved fixes A-1 to A-4 (re-scan symlinks, `--text` diffs, the per-act budget, whole-page layout masks), their tests and their documentation. The author approved each run and made both gate decisions; Claude did not click Approve, Refuse or Defer.
+- **Not Claude's:** the prediction sentence; the approvals; the ship, narrow, defer or stop decision; the reflection; the sign-off; any recording. **The stranger run** was done by an independent reviewer, Omkar Salian, whose own Claude Code session (`claude-opus-5-5`) ran the commands on the reviewer's machine under the reviewer's decisions; it was not the author's Claude session, and the author did not operate it. The author's Claude Code summarised the reviewer's report into [STRANGER-RUN.md](STRANGER-RUN.md).
 
 The author approved at the points listed in [FRICTIONAL.md](FRICTIONAL.md). [AUTHOR: state which files you read line by line and which you did not; the course may ask you to explain any line.]
 

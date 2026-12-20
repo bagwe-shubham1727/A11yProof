@@ -72,6 +72,7 @@ The gate service signs decisions with an Ed25519 private key. The agent is confi
 
 - Key custody is a step 3 concern (the GitHub App side). Step 1 fixes the message format, the verification order and the failure codes, and tests them with throwaway keys.
 - An approval is valid for one diff, one run, one repo, one branch pair, one use, until it expires.
+- **Update (2026-12-20, R3, after the stranger run):** the ledger's `human_decision` entry now also records the signed `headBranch`, `baseBranch` and `expiresAt`, copied from the signed decision, so the signature can be checked from the entry alone with its `runId`. The fields are optional so that older entries stay readable; they are never filled in afterwards. Older versions of the code reject a ledger holding a new entry. The message format and the verification order are unchanged. Tests: `test/human-decision-record.test.ts`.
 
 ---
 
@@ -121,6 +122,7 @@ The editor must write only to `a11yproof/<runId>` in a sandbox, never to main, a
 - A sandbox is a full clone: slow for very large repositories. Sparse or shallow clones are a later optimisation.
 - Commits carry a configurable identity that defaults to `A11yProof <a11yproof@invalid>`. Deciding whose name the real pull request commits carry is step 3.
 - The sandbox is a directory, not a container. It is not isolation from a hostile build step; the agent runs no build or repo scripts, only reads and rewrites files.
+- **Update (2026-12-20, audit finding A-2):** every diff (the branch diff, the fix diff, the changed-line count and the publisher's diff against base, all from `DIFF_FLAGS`) is now made with `--text`. Before, a repository could set `*.html -diff` in `.gitattributes`, and the gate showed and signed `Binary files … differ` instead of the edited lines. For a repository without such an attribute the diff and its hash are byte-identical to before.
 
 ---
 
@@ -146,6 +148,8 @@ The scanner has to obey the URL allow-list on every hop, the re-scanner has to p
 - Boxes are measured on the re-scanned page only. A fix that moves the changed node itself shows up as a difference at its old position.
 - Open shadow roots work; closed shadow roots, and elements that need interaction to appear, are not covered. axe covers only part of accessibility; the gate and a person with a screen reader stay necessary.
 - Iframes are scanned as part of the page. Pages that load third-party frames from other origins also load them in the re-scan only if they are served from the repo.
+- **Update (2026-12-20, audit finding A-1):** "no symlinks" was checked only on the last part of the path, so a committed directory symlink led out of the sandbox. The static server now resolves the real path and serves it only if it is a regular file inside the sandbox root and outside `.git`; it reads the path it checked. Left open: a check-then-read window if something else writes the sandbox while the re-scan runs (the agent does not).
+- **Update (2026-12-20, audit finding A-4):** the "boxes of `changedTargets`" rule masked the whole page for a whole-page rule (`html-has-lang`, `document-title` and others name `html` or `body`), so the layout check measured nothing for those rules. Whole-page targets are no longer masked; element targets still are. For such a rule any difference between the live baseline and the offline re-scan now counts in full; a page whose offline copy renders differently fails closed, as above. On the browser-test fixture this is 0.0015625 of the page with no visible edit: exactly its 40×40 logo, blank in the baseline screenshot and drawn in the re-scan. That difference predates these fixes (the previous static server gives the same value) and comes from the test's own scan hooks: they allow no subresource (`allowsRequest`), so the baseline scan refused the logo; with hooks that allow it the value is 0. The test was kept as it is. Earlier runs, including `run_ece612c152a2`, are not re-judged.
 
 ---
 
@@ -166,6 +170,7 @@ Cost: `usageUsdMicros` = input, output, cache-write (1.25x input, an overestimat
 ### Consequences
 
 - The loop's dollar cap works on real numbers, and the pre-flight reserve plus the overshoot rule (CONTRACT section 5.1) cover a call that costs more than expected. `maxUsdMicrosPerCall` additionally stops `act` from starting another turn.
+- **Update (2026-12-20, audit finding A-3):** the line above held for the adapter but not for the entry point, which did not pass `maxUsdMicrosPerCall`. It now passes `reserveUsdMicrosPerModelCall`, so the turns of one act share the reserve the loop checked before it, and the overshoot rule of CONTRACT section 5.1 holds as written.
 - Server-side refusal fallbacks are not enabled: a fallback model may be priced differently inside one reply, and a refusal is already handled safely (it becomes an ignored claim and the step is spent). Revisit if refusals turn out to be common in the pilot.
 - No call is made unless a real client is passed in. The adapter tests use a stub; no API key is stored or needed by the repo.
 
@@ -418,6 +423,7 @@ A separate ledger entry, `run_aborted` (error name, message clipped to 500 chara
 - Section 1 now reads "last, exactly once, on every normal end", and section 2.6 describes the new behavior.
 - The entry carries the loop's own error text. A message that quotes untrusted text is clipped but not filtered.
 - Tests: `test/loop.test.ts` ("an unexpected exception is recorded in the ledger, then propagates"), `test/ledger.test.ts` (the sample for the new entry type).
+- **Update (2026-12-20, R3, after the stranger run):** the `a11yproof` entry point no longer lets the rethrown error end in a Node stack trace. After `runThenClose` has closed the browser, it prints one sanitized `run failed: …` line and exits with status 1 (`src/cli/finish.ts`; CONTRACT section 2.6). The `run_aborted` entry is unchanged, and its message is still stored clipped but not redacted. Tests: `test/cli-finish.test.ts`, `test/adapters/cli-exit.test.ts`.
 
 ## ADR-0018: A conservative content lint, and a layout tolerance that cannot be switched off
 
@@ -567,3 +573,4 @@ A second gap found while checking the code: the handler accepted a POST with **n
 - A missing Origin cannot be produced by a browser, so that case is tested at the handler level only.
 - **Not covered:** browsers other than Chromium (the behaviour comes from the Fetch standard, but only Chromium was run); a person deciding through an SSH tunnel or another host name. The separate CLI shutdown issue seen in the same run (the agent process does not exit because the browser is not closed) is not part of this change.
 - **Update (2026-12-20, after this ADR):** that shutdown issue was fixed separately. The entry point runs `executeRun` inside `runThenClose` (`src/cli/finish.ts`), which closes the shared browser when the run returns or throws, and reports a failure to close without hiding the run's result or error. Tests: `test/cli-finish.test.ts` (close runs on both paths; a close failure hides nothing; the entry point calls `executeRun` only this way, a check of the source text) and the opt-in `test/adapters/cli-exit.test.ts` (a child process holding the shared Chromium stays alive without the close and exits with status 0 with it). No real `--run` has been made since the fix.
+- **Update (2026-12-20, later):** the fixed gate has since been used with real-model proposals, once each: a signed refusal (`run_b916442092dd`) and a signed approval (`run_ece612c152a2`), both by the author in the human-gate experiments of [07-evidence.md](07-evidence.md#the-human-gate-experiments-2026-12-20-one-refusal-one-approval). The status line above was true when this ADR was written. A real deferral has still not been made.

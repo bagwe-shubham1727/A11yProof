@@ -14,7 +14,7 @@ Most home pages have accessibility failures that automated checkers can detect. 
 | Owner of any repository the agent would be pointed at in a pilot | Not identified | **[AUTHOR]** No maintainer has been asked and none has consented. Consent "cannot be generated as fixture text" (Chapter 15). Until a maintainer says yes, the evaluation is restricted to synthetic local pages and the pilot is not done. |
 | People affected if it works | Blind and keyboard-only users of the fixed pages; the maintainers who receive pull requests (only in a pilot) | |
 | People affected if it fails | A maintainer who receives a wrong pull request; a site visitor if a wrong fix is merged; anyone whose data is on a scanned page and is sent to the model provider | see [02-data-boundary.md](02-data-boundary.md) |
-| Third party that receives page and repository text | The model provider (Anthropic API), when a real run is done | no real run has been done |
+| Third party that receives page and repository text | The model provider (Anthropic API), when a real run is done | five real-model runs on 2026-12-20 sent synthetic fixture pages from the author's private throwaway repository ([07-evidence.md](07-evidence.md)); no real website or maintainer-owned repository has been sent |
 | How an affected person can contest a result | Close or refuse the pull request; the maintainer decides what is merged; the agent cannot merge. A refused fix is never offered again. | **[AUTHOR]** add the contact route you would give a maintainer |
 
 ## What success looks like
@@ -25,7 +25,7 @@ Targets from the film. They are **targets, not results**; nothing has been measu
 - no new violations and no broken layouts on held-out pages;
 - at least 7 of 10 pull requests accepted by maintainers (step 5).
 
-Success the build has actually shown, on local fixtures only: the contract holds under its tests, the permission policy denies every attack variant in the scripted controlled failure, and each review finding was fixed test-first. See [07-evidence.md](07-evidence.md).
+Success the build has actually shown, on local fixtures only: the contract holds under its tests, the permission policy denies every attack variant in the scripted controlled failure, and each review finding was fixed test-first. Beyond the fixtures, on synthetic pages in a private throwaway repository only: two real-model proposals that the re-scan verified, one refused and one approved at the gate, and one pull request opened into a fixture branch after the approval. These are single runs, not a rate. See [07-evidence.md](07-evidence.md).
 
 ## What it is not for
 
