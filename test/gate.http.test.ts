@@ -43,6 +43,36 @@ describe('the gate http surface', () => {
     expect(verifyApproval(polled.decision, makeVerifyCtx({ trustedKeys: [toTrustedKey(g.key)], now: new Date(polled.decision.decidedAt) })).ok).toBe(true);
   });
 
+  it('before the agent submits anything, the person sees nothing to decide: no review page, no buttons, nothing signed', async () => {
+    const { g, call, person, form } = setup();
+    const home = String((await call('GET', '/', { headers: person })).body);
+    expect(home).toContain('nothing is waiting');
+    expect(home).not.toMatch(/<form|<button/);
+    expect((await call('GET', '/p/proposal_0001', { headers: person })).status).toBe(404);
+    const res = await call('POST', '/p/proposal_0001/decide', {
+      headers: { ...person, origin: `http://${HOST}` },
+      body: form({ decision: 'refuse', diffHash: hashDiff(SAMPLE_DIFF), csrf: csrfTokenFor(UI, 'proposal_0001') }),
+    });
+    expect(res.status).toBe(404);
+    expect(g.signer.signCalls).toBe(0);
+  });
+
+  it('a refusal made in the page is signed, is not an approval, and the agent picks it up', async () => {
+    const { g, call, agent, person, submit, form } = setup();
+    await submit();
+    expect(String((await call('GET', '/', { headers: person })).body)).toContain('/p/proposal_0001');
+    await call('GET', '/p/proposal_0001', { headers: person });
+    const res = await call('POST', '/p/proposal_0001/decide', {
+      headers: { ...person, origin: `http://${HOST}` },
+      body: form({ decision: 'refuse', diffHash: hashDiff(SAMPLE_DIFF), csrf: csrfTokenFor(UI, 'proposal_0001') }),
+    });
+    expect(res.status).toBe(200);
+    const polled = JSON.parse(String((await call('GET', '/api/proposals/proposal_0001/decision', { headers: agent })).body));
+    expect(polled.decision).toMatchObject({ decision: 'refuse', diffHash: hashDiff(SAMPLE_DIFF) });
+    const ctx = makeVerifyCtx({ trustedKeys: [toTrustedKey(g.key)], now: new Date(polled.decision.decidedAt) });
+    expect(verifyApproval(polled.decision, ctx)).toMatchObject({ ok: false, reason: 'NOT_AN_APPROVAL' });
+  });
+
   it('the agent cannot decide: the submit token does not open the person side', async () => {
     const { g, call, agent, submit, form } = setup();
     await submit();
@@ -63,7 +93,7 @@ describe('the gate http surface', () => {
     const { g, call, person, submit, form } = setup();
     await submit();
     const r = await call('POST', '/p/proposal_0001/decide', {
-      headers: person,
+      headers: { ...person, origin: `http://${HOST}` },
       body: form({ decision: 'approve', diffHash: hashDiff(SAMPLE_DIFF), csrf: csrfTokenFor(UI, 'proposal_0001') }),
     });
     expect(r.status).toBe(400);
@@ -76,10 +106,21 @@ describe('the gate http surface', () => {
     await submit();
     await call('GET', '/p/proposal_0001', { headers: person });
     const ok = { decision: 'approve', diffHash: hashDiff(SAMPLE_DIFF), csrf: csrfTokenFor(UI, 'proposal_0001') };
-    expect((await call('POST', '/p/proposal_0001/decide', { headers: person, body: form({ ...ok, csrf: 'nope' }) })).status).toBe(403);
-    expect((await call('POST', '/p/proposal_0001/decide', { headers: person, body: form({ decision: 'approve', diffHash: ok.diffHash }) })).status).toBe(403);
-    expect((await call('POST', '/p/proposal_0001/decide', { headers: person, body: form({ ...ok, csrf: csrfTokenFor(UI, 'other') }) })).status).toBe(403);
-    expect((await call('POST', '/p/proposal_0001/decide', { headers: { ...person, origin: 'https://evil.test' }, body: form(ok) })).status).toBe(403);
+    const fromGate = { ...person, origin: `http://${HOST}` };
+    const badCsrf = async (body: Record<string, string>) => {
+      const r = await call('POST', '/p/proposal_0001/decide', { headers: fromGate, body: form(body) });
+      expect(r.status).toBe(403);
+      expect(String(r.body)).toContain('form token is not valid'); // refused by the CSRF check, not the origin check
+    };
+    await badCsrf({ ...ok, csrf: 'nope' });
+    await badCsrf({ decision: 'approve', diffHash: ok.diffHash });
+    await badCsrf({ ...ok, csrf: csrfTokenFor(UI, 'other') });
+    // a valid CSRF token does not help a request whose Origin is foreign, null, unexpected or missing
+    for (const origin of ['https://evil.test', 'null', 'http://127.0.0.1:9999', `https://${HOST}`, `http://${HOST}/`, undefined]) {
+      const r = await call('POST', '/p/proposal_0001/decide', { headers: origin === undefined ? person : { ...person, origin }, body: form(ok) });
+      expect(r.status).toBe(403);
+      expect(String(r.body)).toContain('did not come from the gate page');
+    }
     expect(g.signer.signCalls).toBe(0);
   });
 
@@ -100,6 +141,15 @@ describe('the gate http surface', () => {
     const good = await call('GET', `/?token=${UI}`);
     expect(good.status).toBe(200);
     expect(good.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Strict/);
+  });
+
+  it('the review page, which holds the form, sends its origin with the form; every other page sends no referrer at all', async () => {
+    const { call, person, submit } = setup();
+    await submit();
+    expect((await call('GET', '/p/proposal_0001', { headers: person })).headers['referrer-policy']).toBe('same-origin');
+    for (const r of [await call('GET', '/', { headers: person }), await call('GET', `/?token=${UI}`, {}), await call('GET', '/nowhere', { headers: person })]) {
+      expect(r.headers['referrer-policy']).toBe('no-referrer');
+    }
   });
 
   it('sends security headers on every response', async () => {

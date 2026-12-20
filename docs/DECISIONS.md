@@ -481,3 +481,89 @@ In the subresource branch of the scanner's route handler, a redirect target is r
   - A cross-origin request with no redirect is still fulfilled under its own URL and relies on the browser's CORS rules; that was not tested here.
   - Unchanged and still open: R-01 (navigation hosts are not checked for private resolved addresses), DNS rebinding, and unrestricted public egress (CONTRACT.md section 3.1).
 - Tests: `test/adapters/browser-isolation.test.ts` ("does not serve another origin under the page’s own address"), opt-in with `A11YPROOF_ADAPTER_BROWSER=1`.
+
+## ADR-0021: A violation the model declines spends an attempt
+
+**Status:** accepted, 2026-12-20. A post-implementation fix, not part of the original architecture. It came from the first real-model PF-04 run (`run_4807edbdbc8c`, `claude-opus-5-5`, 2026-12-20), which was run before this change. It changes the act step of the loop in CONTRACT.md section 1; the attempt cap itself is unchanged.
+
+### Context
+
+In `run_4807edbdbc8c` the model, in each of the six steps, chose the same image-alt violation, read `pf04.html` and called `declare_done`. Its message said that the markup gives no basis for the alt text and that a person should write it. The prompt (`src/prompt.ts`) asks for exactly that when the image's meaning cannot be told from the markup. The ledger recorded `violation_selected` with `attempt: 1` six times, each followed by `agent_claim_ignored`, then `run_stopped` with `budget_exhausted / steps`. The run made 18 model calls, cost 0.2031 USD (203,120 micro-USD in the ledger) and made no edit. No diff reached the gate.
+
+Root cause: at the act step, a `declare_done` was recorded as `agent_claim_ignored` and the step ended, but the attempt count for the chosen violation was not increased. Only a patch that failed to apply, a failed re-scan, or a failed verification increased it. So `maxAttemptsPerViolation` (2 in that run's config) never applied, the violation was never abandoned, and it was offered again in every step until the step budget ran out.
+
+### Decision
+
+At the act step, a `declare_done` for the chosen violation still writes `agent_claim_ignored` and still ends the step, and it now also counts one attempt for that violation (`countFailedAttempt(chosen.key, [])` in `src/loop.ts`). That is the same counter and the same cap (`verification.maxAttemptsPerViolation`) that a failed fix uses. At the cap the existing `violation_abandoned` entry is written and the violation leaves `eligible` for the rest of the run. When nothing eligible is left the run stops with the existing `refusal / nothing_eligible`.
+
+- **The model is not told that a patch failed.** The attempt is counted with no `AttemptFailure`. `previousFailures` reaches the model on its next try, and `EDIT_NOT_APPLICABLE` there would tell it that a patch it never wrote did not apply. A false message there could push it to write a patch it had declined to write on purpose.
+- **An unresolved violation stays unresolved.** A decline does not write `fix_applied` or `fix_verified` and does not add the key to the fixed list. The violation stays in the observation, counts in `remainingViolationCount` if another fix reaches the gate, and keeps the run from stopping clean. Only a re-scan can say a violation is gone (CONTRACT.md rule 2).
+- **Abandoning is not a human refusal.** No `human_decision` is written, so `findRefusal` does not see it and a later run may offer the violation again. A refusal is something a person signs at the gate (CONTRACT.md section 4.1). Abandoning is the loop's own per-run decision to stop spending steps on a violation.
+- **The ledger says why.** The order `violation_selected (attempt n)`, `agent_claim_ignored (message)`, ..., `violation_abandoned (attempts n)` shows that the attempts were declines, and the model's reason is in each message. No ledger field was added. The schema is strict, and the ledger is also the memory across runs.
+- A `declare_done` at the decide step names no violation, so it charges no attempt. It still spends the step, and the step cap bounds it (PF-08, unchanged).
+
+### Alternatives considered
+
+- **Abandon on the first decline.** Rejected for now because it would treat a decline differently from every other failed attempt and bypass the configured cap. With the cap at 2, a declined violation can be offered twice. Setting the cap to 1 gives first-decline behaviour without a code change.
+- **A new global retry limit, or a cap on `declare_done` per run.** Rejected. The step and dollar caps already bound the run. The problem was one violation being offered without limit, and the per-violation cap is the existing control for that.
+- **Record the decline as a refusal.** Rejected. It would invent a human decision that never happened and would block the violation in every later run.
+- **A new failure code (for example `AGENT_DECLINED`) or a new ledger field.** Rejected as unnecessary. The order of the existing entries already records the reason, and adding one would change the strict schema and the agent's input type.
+- **Change the prompt so the model does not decline.** Rejected. Declining when the alt text cannot be known is the behaviour the project wants (PF-01, made-up alt text).
+
+### Consequences
+
+- A model that keeps declining one violation now uses at most `maxAttemptsPerViolation` steps on it, then the loop moves to other violations or stops with `nothing_eligible`.
+- Declines and failed fixes share one counter, so switching between them does not reset it.
+- `src/adapters/claude-agent.ts` turns a reply without an `edit` call (prose, a refusal, or reading files without editing) into `declare_done`. All of these now spend an attempt, so two such replies abandon the violation for the rest of the run.
+- The stop for a run that abandoned everything is `refusal / nothing_eligible`. The `refusal` kind means the run refuses to go on. Only the cause `human_refused` means a person refused something. The CLI's summary line prints only the kind (`stopped (refusal)`), which can read as a human refusal. The ledger's `run_stopped` entry has the cause.
+- **Update (2026-12-20, after ADR-0022):** the summary line now says why the run stopped in words, and keeps the kind and cause in brackets (`src/cli/finish.ts`). For `nothing_eligible` it says no violation is left to try and that no person refused anything in the run; only `human_refused` speaks of a person. Tests: `test/cli-finish.test.ts`. No real run has printed the new line.
+- **Not shown by any real run.** `run_4807edbdbc8c` ran the code before this change. No real-model run has been made since. The change is covered by fixture tests only.
+- Tests (`test/loop.test.ts`, the "model said it is done" group): repeated declines are abandoned at the cap and the run stops `nothing_eligible` with no edit, gate request or human decision; a declined violation is set aside while another one is fixed and reaches the gate with one violation remaining; a decline plus a failed edit reach the cap together; a decide-step claim abandons nothing.
+
+## ADR-0022: The review page sends its origin with the decision form, and a decision POST must carry the gate's origin
+
+**Status:** accepted, 2026-12-20. A post-implementation security fix, not part of the original architecture. It was found in the real-model PF-04 run after ADR-0021 (`run_00707753f5c2`), and it amends the "local web hygiene" rule of ADR-0009. That run used the gate **before** this fix. No run with a real model has used the fixed gate.
+
+### Context
+
+In `run_00707753f5c2` a proposal reached the gate for the first time with a real person at the browser. The author opened the review page in Chrome and clicked Refuse. The gate answered "The request did not come from the gate page." Nothing was signed, no `human_decision` was written, and the gate timed out after 600 s (`gate_timeout`, never an approval). No pull request was opened, and `main` did not change.
+
+Root cause, confirmed in the code and in Chromium:
+- Every gate response carried `Referrer-Policy: no-referrer`, the review page included.
+- Under that policy the Fetch standard serialises the request's origin as `null` for a POST, so Chromium sent `Origin: null` with the decision form. A throwaway experiment against a separate local server showed `null` under `no-referrer`, and the real origin under `same-origin` or with no policy.
+- The decision handler accepted only `http://127.0.0.1:<port>` or `http://localhost:<port>`, so it refused every decision made in a real browser: approve, refuse and defer alike. It failed closed: nothing could be approved.
+
+Why the tests missed it: every test of the decision path built its request by hand. The unit tests call the pure handler, and the end-to-end test (`test/adapters/gate-e2e.test.ts`) uses `fetch` from Node. Both set the `Origin` header to the gate's address themselves, so no test ever saw the header a browser actually sends.
+
+A second gap found while checking the code: the handler accepted a POST with **no** `Origin` header (`origin !== undefined && …`). ADR-0009 says a POST's Origin must be the gate. Browsers send Origin on every POST, so only a non-browser client could omit it. Such a client still needed the UI cookie and the CSRF token, but the documented rule was not enforced.
+
+### Decision
+
+- The review page (`GET /p/<proposal>`), the only page with a decision form, is sent with `Referrer-Policy: same-origin`. A same-origin form submission then carries the gate's own origin, and no referrer at all is sent to any other origin. Every other response keeps `no-referrer`, including the sign-in response whose URL holds the UI token.
+- A decision POST is accepted only if its `Origin` header is present and exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`. A missing, `null`, foreign or otherwise unexpected Origin (another port, `https`, a trailing slash) is refused with 403 before the CSRF check. There are no wildcards.
+- Nothing else changes:
+  - the Host check, the `HttpOnly; SameSite=Strict` cookie and the per-proposal CSRF token;
+  - the signature, the nonce and the expiry;
+  - the rule that the gate signs only a diff it displayed, the person must send back the displayed hash, and a proposal gets one decision;
+  - the loop's verification of the signed decision against the branch diff;
+  - the evidence requirement for approve.
+
+### Consequences
+
+- A person can approve, refuse or defer from a real browser.
+- Same-origin requests from the review page (its screenshots, its form) now carry a `Referer` with the review page's path. Only the gate receives them, and the path holds no secret. Requests to any other origin still carry no referrer.
+- A client that sends no Origin header (for example `curl` with the cookie and the CSRF token) can no longer decide. That is the documented ADR-0009 rule, now enforced.
+- **Tests that use a real browser** (`test/adapters/gate-browser.test.ts`, opt-in with `A11YPROOF_ADAPTER_BROWSER=1`). Chromium signs in with the printed link, opens the review page from the home page and clicks the buttons. No Origin header or cookie is set by hand. The full run uses the real gate server, the real `RemoteHumanGate` and the real pull-request opener, on fakes and an in-memory GitHub. The cases:
+  - the page shows the exact diff and its hash;
+  - Refuse is signed, verifies with the public key, is recorded as `human_decision`, and nothing is pushed or opened; a later Approve on that proposal gets `ALREADY_DECIDED`;
+  - Defer is recorded and is not an approval;
+  - Approve passes every existing check and opens a pull request only on the in-memory fake, from the run's working branch;
+  - without signing in, or with a wrong link, nothing can be seen or decided;
+  - a form on another origin of the same machine, with the cookie and a valid CSRF token, is refused, and so is the same form from a `no-referrer` page (`Origin: null`);
+  - a decision cannot be moved to another proposal (403, wrong CSRF token) or another diff hash (400, `HASH_NOT_CONFIRMED`).
+- **Seen failing before the fix:** the Refuse, Defer and Approve tests and the hash-swap test (403, or no decision ever arriving). This was observed in the session that made the fix; that output was not saved, and the test file has changed since (a corrected assertion, and DOM-free page scripts for the type check).
+- **Which test covers which binding:** in the browser, moving a form to another proposal is refused by that proposal's CSRF token, and a changed hash by `HASH_NOT_CONFIRMED` before anything is signed. That a *signed* approval is bound to its exact diff hash is covered by the `verifyApproval` tests in `test/approval.test.ts` ("change one line and it no longer counts"), not by the browser tests.
+- **Unit tests** (`test/gate.http.test.ts`): a missing Origin, `null`, another port, `https` and a trailing slash are refused even with a valid CSRF token. The CSRF cases now send the gate's own Origin, so they test the CSRF check and not the Origin check. Only the review page sends `same-origin`.
+- A missing Origin cannot be produced by a browser, so that case is tested at the handler level only.
+- **Not covered:** browsers other than Chromium (the behaviour comes from the Fetch standard, but only Chromium was run); a person deciding through an SSH tunnel or another host name. The separate CLI shutdown issue seen in the same run (the agent process does not exit because the browser is not closed) is not part of this change.
+- **Update (2026-12-20, after this ADR):** that shutdown issue was fixed separately. The entry point runs `executeRun` inside `runThenClose` (`src/cli/finish.ts`), which closes the shared browser when the run returns or throws, and reports a failure to close without hiding the run's result or error. Tests: `test/cli-finish.test.ts` (close runs on both paths; a close failure hides nothing; the entry point calls `executeRun` only this way, a check of the source text) and the opt-in `test/adapters/cli-exit.test.ts` (a child process holding the shared Chromium stays alive without the close and exits with status 0 with it). No real `--run` has been made since the fix.

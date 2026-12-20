@@ -22,9 +22,9 @@ npm run typecheck
 npm test
 ```
 
-Expected: the type check prints nothing after `tsc --noEmit`; the suite ends with `Test Files  27 passed` and `Tests  1093 passed` (the counts in the saved run).
+Expected: the type check prints nothing after `tsc --noEmit`; the suite ends with `Test Files  28 passed` and `Tests  1107 passed` (the counts in the latest saved run, [evidence/final-verification-2026-12-20/](evidence/final-verification-2026-12-20/), and in the earlier [evidence/cli-fix-verification-2026-12-20/](evidence/cli-fix-verification-2026-12-20/)).
 
-Opt-in adapter tests (9 files in `test/adapters/`: the git sandbox and publisher, the file ledger, key files, the gate end to end, the Claude adapter on a stub client, and browser tests against servers on 127.0.0.1). Without `A11YPROOF_ADAPTER_BROWSER=1` the browser tests are skipped; with it they drive a real Chromium, which is installed first:
+Opt-in adapter tests (11 files in `test/adapters/`: the git sandbox and publisher, the file ledger, key files, the gate end to end, the review gate driven by a real browser, the entry point's exit with the browser running, the Claude adapter on a stub client, and browser tests against servers on 127.0.0.1). Without `A11YPROOF_ADAPTER_BROWSER=1` the browser tests are skipped; with it they drive a real Chromium, which is installed first:
 
 ```bash
 npx playwright install chromium
@@ -34,12 +34,19 @@ npx playwright install chromium
 A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters
 ```
 
-Expected counts are not given: no output of this suite is retained in this folder.
+Expected with `A11YPROOF_ADAPTER_BROWSER=1`: `Test Files  11 passed` and `Tests  96 passed` (the counts in the latest saved run, [evidence/final-verification-2026-12-20/](evidence/final-verification-2026-12-20/), and in the earlier [evidence/cli-fix-verification-2026-12-20/](evidence/cli-fix-verification-2026-12-20/)).
 
 ## What you can and cannot run
 
 - **Can:** the whole test suite; the check-only mode of the entry point (reads a run configuration, prints the plan and which environment variables are set, makes no network call, spends nothing): `npm run a11yproof -- --config run.json` (the configuration format is in [STEP-3.md](STEP-3.md)); the gate locally with a throwaway key ([STEP-3.md](STEP-3.md)); the release command against a ledger file (`npx tsx src/cli/release.ts --ledger .a11yproof/ledger.jsonl --repo owner/name --proposal <proposal id> --by "Your Name" --reason "<why>"`; see [STEP-3.md](STEP-3.md)).
-- **Cannot, without setup that has not been done:** a real run (`--run`). It needs a GitHub App installed on a target repository, a gate signing key, an Anthropic API key and a target, plus a running gate service (`npm run gate -- serve …`, see [STEP-3.md](STEP-3.md)) and five environment variables: `A11YPROOF_GATE_SUBMIT_TOKEN`, `A11YPROOF_GITHUB_APP_ID`, `A11YPROOF_GITHUB_INSTALLATION_ID`, `A11YPROOF_GITHUB_APP_KEY_FILE` and `ANTHROPIC_API_KEY` (the entry point refuses `--run` if one is missing). The code refuses to start without a repository, an allow-list and both budget caps.
+- **Cannot, without your own setup:** a real run (`--run`). It needs a GitHub App installed on a target repository, a gate signing key, an Anthropic API key and a target, plus a running gate service (`npm run gate -- serve …`, see [STEP-3.md](STEP-3.md)) and five environment variables: `A11YPROOF_GATE_SUBMIT_TOKEN`, `A11YPROOF_GITHUB_APP_ID`, `A11YPROOF_GITHUB_INSTALLATION_ID`, `A11YPROOF_GITHUB_APP_KEY_FILE` and `ANTHROPIC_API_KEY` (the entry point refuses `--run` if one is missing). The code refuses to start without a repository, an allow-list and both budget caps.
+- **Real runs made by the author:** five with model output, on 2026-12-20, plus one attempt that made no model call. Each used `claude-opus-5-5` against synthetic pages served on 127.0.0.1 from a private throwaway repository. Their evidence is kept outside this folder and summarized in [07-evidence.md](07-evidence.md).
+  - **Three PF-04 runs** ([the last of them](07-evidence.md#the-final-real-model-pf-04-run-2026-12-20-after-adr-0022-and-the-entry-point-fixes), `run_d9d4a5203e48`, used the code in this folder). In the last one the model declined both attempts at the logo's alt text, the run stopped as `refusal / nothing_eligible`, and no proposal reached the gate. It cost 0.0677 USD. It was not a remediation and not a test of the gate.
+  - **Two human-gate runs** ([summary](07-evidence.md#the-human-gate-experiments-2026-12-20-one-refusal-one-approval)), on the same code: their `git diff -- src test` checksum equals the one in [evidence/cli-fix-verification-2026-12-20/](evidence/cli-fix-verification-2026-12-20/). Each was offered one violation on its own page, and in each the model proposed a one-line fix that the re-scan verified.
+    - **Refusal** (`run_b916442092dd`): the author refused the `label` fix on `newsletter.html` at the gate. The refusal was signed and recorded, and the run stopped as `refusal / human_refused`. Nothing was pushed and no pull request was opened. 0.031 USD (5,680 input and 418 output tokens). Exit status 0.
+    - **Approval** (`run_ece612c152a2`): the author approved the `html-has-lang` fix on `opening-hours.html` (`<html>` → `<html lang="en">`). The approval was signed and bound to the diff hash. The GitHub App then opened pull request #1 in `bagwe-shubham1727/a11yproof-throwaway-test`, from `a11yproof/run_ece612c152a2` into the fixture branch `fixture-gate-2026-12-20`, not `main`. The pull request is open and unmerged, and `main` is still at `a6549fd`. The run stopped as `clean_rescan`. 0.028 USD (5,238 input and 350 output tokens). Exit status 0.
+  - **One failed attempt** (`run_26358a6d2db1`), before the approval run: the fixture server and the gate had stopped, so every scan failed and the run stopped on the step budget. No model call, no cost, nothing pushed. It is an infrastructure failure, not a model result.
+  - These are single runs on synthetic pages with deliberately simple fixes. They show that the gate, the signature check and the pull request path work end to end once each. They are not a success rate, and they are not evidence of readiness for real repositories.
 
 ## Toolchain recorded for the runs
 

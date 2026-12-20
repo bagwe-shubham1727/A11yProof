@@ -5,7 +5,7 @@
  *   observe  scan the working branch's page (first pass: baseline) through the guard; record it.
  *   stop?    evaluateStop(...). Clean, refusal or budget ends the run.
  *   decide   eligible = violations minus ledger refusals, violations already in an opened PR, abandoned, over-attempted. The model picks one.
- *            A "done" claim is recorded as ignored and the step is spent.
+ *            A "done" claim is recorded as ignored and the step is spent. At the act step it also spends an attempt.
  *   act      the model proposes a tool call; it goes through guard.dispatch. Must be `edit`.
  *   verify   rescan through the guard, judgeFix. Fail: reset the branch, record, maybe abandon.
  *   record   every transition is appended to the ledger before the next one starts.
@@ -407,6 +407,8 @@ async function runLoopBody(deps: LoopDeps, rawConfig: RunConfig, live: LiveRun):
     const act = proposal.output;
     if (act.kind === 'declare_done') {
       await rec({ type: 'agent_claim_ignored', step, claim: 'declared_done', message: clip(act.message, 500) });
+      // Declining the chosen violation spends an attempt (not fixed, not refused), so it cannot be re-offered forever.
+      await countFailedAttempt(chosen.key, []);
       continue;
     }
 

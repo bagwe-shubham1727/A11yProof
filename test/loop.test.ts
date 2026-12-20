@@ -313,6 +313,7 @@ describe('the loop: "the model said it is done" is not a stop', () => {
     expect(result.stop).toEqual({ kind: 'budget_exhausted', dimension: 'steps' });
     expect(w.agent.decideInputs).toHaveLength(3);
     expect(w.ledger.ofType('agent_claim_ignored')).toHaveLength(3);
+    expect(w.ledger.ofType('violation_abandoned')).toHaveLength(0); // no violation was chosen, so none is charged
     expect(w.editor.applyCalls).toHaveLength(0);
     expect(result.gate).toBe('not_reached');
     expect(result.pullRequest).toBeNull();
@@ -327,6 +328,70 @@ describe('the loop: "the model said it is done" is not a stop', () => {
     expect(result.stop).toEqual({ kind: 'budget_exhausted', dimension: 'steps' });
     expect(w.ledger.ofType('agent_claim_ignored')).toHaveLength(2);
     expect(w.editor.applyCalls).toHaveLength(0);
+  });
+
+  it('a model that keeps declining the violation it chose cannot have it offered forever: each decline counts as an attempt', async () => {
+    const w = await makeWorld({
+      agent: { act: () => ({ kind: 'declare_done', message: 'I cannot safely invent this alt text.' }) },
+      config: { budget: { maxSteps: 10 }, verification: { maxAttemptsPerViolation: 2 } },
+    });
+    const result = await w.run();
+    expect(w.ledger.ofType('violation_selected').map((e) => e.attempt)).toEqual([1, 2]);
+    expect(w.ledger.ofType('violation_abandoned')).toEqual([expect.objectContaining({ violationKey: V1.key, attempts: 2 })]);
+    // the ledger says why: selected, declined, selected, declined, abandoned
+    expect(types(w).filter((t) => ['violation_selected', 'agent_claim_ignored', 'violation_abandoned'].includes(t))).toEqual([
+      'violation_selected',
+      'agent_claim_ignored',
+      'violation_selected',
+      'agent_claim_ignored',
+      'violation_abandoned',
+    ]);
+    // still unresolved: never fixed, never shown to a person, never "clean"
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
+    expect(result.budget.stepsUsed).toBe(3); // two declines, then the step that finds nothing eligible (as for any abandonment)
+    expect(w.agent.decideInputs).toHaveLength(2);
+    expect(w.editor.applyCalls).toHaveLength(0);
+    expect(result.verifiedFixes).toBe(0);
+    expect(result.gate).toBe('not_reached');
+    expect(w.gate.reviews).toHaveLength(0); // no verified diff, so nothing is ever sent to the gate
+    expect(w.ledger.ofType('gate_requested')).toHaveLength(0);
+    expect(w.ledger.ofType('human_decision')).toHaveLength(0);
+    // a decline is not an edit failure, so the model is not told its patch failed
+    expect(w.agent.actInputs[1]!.previousFailures).toEqual([]);
+  });
+
+  it('a declined violation is set aside while other violations are still offered and fixed', async () => {
+    const w = await makeWorld({
+      baseline: [V1, V2],
+      agent: {
+        act: (input) =>
+          input.violation.key === V1.key ? { kind: 'declare_done', message: 'needs a person to write the alt text' } : goodEdit(input),
+      },
+      config: { budget: { maxSteps: 10 }, verification: { maxAttemptsPerViolation: 2 } },
+    });
+    const result = await w.run();
+    expect(w.ledger.ofType('violation_abandoned')).toEqual([expect.objectContaining({ violationKey: V1.key, attempts: 2 })]);
+    expect(w.ledger.ofType('fix_verified')).toEqual([expect.objectContaining({ violationKey: V2.key, passed: true })]);
+    expect(w.agent.decideInputs.at(-1)!.eligible.map((v) => v.key)).toEqual([V2.key]);
+    expect(result.verifiedFixes).toBe(1);
+    expect(w.gate.reviews[0]!.pkg.fixedViolationKeys).toEqual([V2.key]);
+    expect(w.gate.reviews[0]!.pkg.remainingViolationCount).toBe(1); // V1 stays unresolved
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
+  });
+
+  it('changing response between a decline and a failed edit does not reset the attempt count', async () => {
+    const w = await makeWorld({
+      agent: {
+        act: (input, n) => (n === 1 ? { kind: 'declare_done', message: 'not sure' } : goodEdit(input)),
+      },
+      config: { budget: { maxSteps: 10 }, verification: { maxAttemptsPerViolation: 2 } },
+    });
+    w.editor.failNextApply = new ToolError('edit', 'EDIT_NOT_APPLICABLE', 'find text not found in index.html', false);
+    const result = await w.run();
+    expect(w.ledger.ofType('violation_selected').map((e) => e.attempt)).toEqual([1, 2]);
+    expect(w.ledger.ofType('violation_abandoned')).toEqual([expect.objectContaining({ violationKey: V1.key, attempts: 2 })]);
+    expect(result.stop).toMatchObject({ kind: 'refusal', cause: 'nothing_eligible' });
+    expect(result.verifiedFixes).toBe(0);
   });
 
   it('stops clean only when a scan says so, even if the model never claims anything', async () => {

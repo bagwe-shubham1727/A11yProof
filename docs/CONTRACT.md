@@ -3,6 +3,8 @@
 Status: **step 3 of the build plan is done: the human gate service and the real PR opener exist, and every contract test is green.** The GitHub App has not been created (a person has to do that, see [STEP-3.md](STEP-3.md)), nothing has been run against a real site or repository, and nothing has been measured. Step 2 added `checkReset` (section 3.2). Step 3 changed the contract only by additions, listed in section 9; see [DECISIONS.md](DECISIONS.md).
 
 **Remediation after step 3 (written 2026-12-18).** A premortem written after steps 1 to 3 found gaps; the approved fixes change this contract in the places marked there and are listed in section 11 (ADR-0013 to ADR-0018). They were run against local fixtures only. Nothing has been run against a real site, repository or model. The scripted PF-04 test (`test/controlled-failure.test.ts`: a stub model, a fake scanner and fake tools) was run on 2026-12-18 and passed; the PF-04 experiment with a real model on a real poisoned page (step 4) has **not** been run. Limitations that a review found and that are not fixed are listed in sections 3.1 and 8.
+
+**Update (2026-12-20).** One real-model PF-04 run has since been made, before the change in section 12. The model never followed the hidden instruction, so the policy was not exercised by it, and no diff reached the gate. See [07-evidence.md](07-evidence.md#the-real-model-pf-04-run-2026-12-20-before-adr-0021).
 Spec it implements: [PROJECT-BRIEF.md](PROJECT-BRIEF.md). Typed form: [`src/types.ts`](../src/types.ts), [`src/schemas.ts`](../src/schemas.ts), [`src/codes.ts`](../src/codes.ts). Executable form: the tests in [`test/`](../test). Where this page and a test disagree, fix one of them in the same change.
 
 Words used the same way everywhere:
@@ -47,7 +49,8 @@ repeat
   ACT       cannot afford the model call -> stop: budget / dollars
             agent.act(violation)     charge dollars   ledger: budget_charged(agent.act)
             dollar cap reached by that call -> stop: budget / dollars. The patch it wrote is never applied.
-            "done" claim             -> ledger agent_claim_ignored; the step ends, still spent
+            "done" claim             -> ledger agent_claim_ignored; the step ends, still spent;
+                                        attempt count + 1 for the chosen violation; at the cap, ledger violation_abandoned
             guard.dispatch(call, ["edit"])    any denial -> stop: refusal / policy_denied
             diff hash already refused         -> reset, denial FIX_PREVIOUSLY_REFUSED -> stop: refusal / policy_denied
             ledger: fix_applied
@@ -292,13 +295,15 @@ A run ends for exactly three reasons (`StopReason`). There is **no reason for "t
 | `budget_exhausted` | `stepsUsed >= maxSteps` (`dimension: steps`) or `usdMicrosUsed >= maxUsdMicros` (`dimension: dollars`) | The budget state |
 | `refusal` | `policy_denied` (the permission check said no), `nothing_eligible` (violations remain but each is refused or abandoned), or `human_refused` (a person refused the diff) | A denial, the ledger, or a signed refusal |
 
+The kind `refusal` means the run refuses to go on. Only the cause `human_refused` means a person refused something, and only a signed `human_decision` entry records a person's refusal. `nothing_eligible` writes no `human_decision`: a violation the loop abandoned (ADR-0021) is not a refused one, and a later run may offer it again.
+
 `evaluateStop` precedence: **refusal, then clean, then budget.** A clean scan beats an exhausted budget (the work is done and the evidence is in). A refusal beats everything. Null scan is never clean.
 
 Not stops: a tool failure, a failed verification, a deferral, a gate timeout, a rejected approval. Those end a step or the gate, not the run.
 
 `run_aborted` (section 2.6) is **not a stop reason** and not a fourth kind of `StopReason`. It records that the run ended by an exception, not by any of the three reasons.
 
-"The model said it's done" is handled in two places, both tested: `evaluateStop` ignores `agentClaim` completely, and the loop records `agent_claim_ignored`, spends the step, and carries on until a real reason.
+"The model said it's done" is handled in two places, both tested: `evaluateStop` ignores `agentClaim` completely, and the loop records `agent_claim_ignored`, spends the step, and carries on until a real reason. A claim at the act step (the model chose a violation, then declined to edit it) also spends one of that violation's attempts, the same counter a failed fix uses, so a violation the model keeps declining is abandoned at `maxAttemptsPerViolation` instead of being offered until the budget runs out. It is not marked fixed and not refused: it stays in the remaining count, and a later run may try it again.
 
 ### 5.1 Budget
 
@@ -478,3 +483,14 @@ Written after steps 1 to 3, in response to the premortem in [PREMORTEM.md](PREMO
 | Content lint and layout tolerance | `EDIT_CONTENT_NOT_ALLOWED` for script elements, inline handlers and `javascript:` URLs; `maxLayoutDiffRatio` must be below 1; calibration on the development set, frozen before the held-out run | ADR-0018, `src/content-lint.ts`, `src/schemas.ts`, `src/eval.ts` |
 
 Additions to the contract's types: ledger entry types `run_aborted` and `proposal_released`; tool error code `BASE_MOVED`; denial code `EDIT_CONTENT_NOT_ALLOWED`. `BranchPublisher` gained `remoteBaseHead`, and `BranchSnapshot` gained `baseCommit`. No stop reason, approval format or existing denial code changed.
+
+## 12. Decided after the real-model runs (2026-12-20)
+
+Checked with fixture tests and, for the gate, a real Chromium on 127.0.0.1. One real-model run used the ADR-0021 loop; no real-model run has used the ADR-0022 gate.
+
+| Item | Decision | Where |
+|---|---|---|
+| A violation the model declines | A `declare_done` at the act step spends one attempt of the chosen violation (the same counter and cap as a failed fix); at the cap it is abandoned for the run. It is not marked fixed and no `human_decision` is written | ADR-0021, `src/loop.ts`, `test/loop.test.ts` |
+| Decisions from a real browser | The review page is sent with `Referrer-Policy: same-origin` so the decision form carries the gate's origin (under `no-referrer` Chromium sent `Origin: null` and every decision was refused). A decision POST must carry an Origin that is exactly the gate's own; a missing, `null` or foreign one is refused | ADR-0022, `src/gate/http.ts`, `test/adapters/gate-browser.test.ts`, `test/gate.http.test.ts` |
+
+No ledger entry type, stop reason, failure code or approval format changed.

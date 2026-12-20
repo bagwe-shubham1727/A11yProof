@@ -216,7 +216,13 @@ describe('executeRun with the real gate service and the real opener (fakes behin
     expect(r.gate).toBe('refused');
     expect(t.publisher.pushes).toEqual([]);
     expect(t.github.sessionsOpened).toBe(0);
+    expect(t.github.created).toEqual([]);
     expect(r.stop).toMatchObject({ kind: 'refusal', cause: 'human_refused' });
+    const pkg = t.person.reviewed[0]!;
+    expect(t.ledger.ofType('human_decision')).toEqual([
+      expect.objectContaining({ decision: 'refuse', diffHash: pkg.diffHash, violationKeys: pkg.fixedViolationKeys }),
+    ]);
+    expect(t.ledger.ofType('pr_opened')).toEqual([]);
   });
 
   it('defer and a person who never decides: no PR, nothing pushed', async () => {

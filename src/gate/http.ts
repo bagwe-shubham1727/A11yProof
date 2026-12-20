@@ -7,7 +7,8 @@
  *  - UI token: only the person has it (printed in the gate's own terminal). It is needed to see a proposal
  *    and to decide. The agent never gets it.
  * Defences for the local page: Host must be loopback with the gate's own port (DNS rebinding), Origin on a
- * POST must be the gate itself, the cookie is SameSite=Strict, the form carries a per-proposal CSRF token,
+ * POST must be present and be the gate itself (the review page sends `Referrer-Policy: same-origin` so that a
+ * browser sends it), the cookie is SameSite=Strict, the form carries a per-proposal CSRF token,
  * and a strict Content-Security-Policy forbids scripts and outside resources.
  */
 
@@ -150,7 +151,10 @@ export function createGateHandler(o: GateHandlerOptions): (req: GateHttpRequest)
           action: `/p/${id}/decide`,
           evidenceUrl: (item) => `/evidence/${id}/${item.kind}/${item.index}`,
         });
-        return html(200, shown.html);
+        // The decision form lives here. Under `no-referrer` a browser sends `Origin: null` with the form's POST,
+        // which the origin check below must refuse; `same-origin` sends the gate's own origin, and still sends
+        // nothing to any other origin (ADR-0022).
+        return html(200, shown.html, { 'referrer-policy': 'same-origin' });
       }
 
       const ev = /^\/evidence\/([A-Za-z0-9_-]{1,80})\/(before|after|layout)\/(\d{1,4})$/.exec(path);
@@ -164,7 +168,8 @@ export function createGateHandler(o: GateHandlerOptions): (req: GateHttpRequest)
       if (decide && method === 'POST') {
         const id = decide[1]!;
         const origin = req.headers['origin'];
-        if (origin !== undefined && !o.allowedHosts().some((h) => origin === `http://${h}`)) {
+        // Browsers send Origin on every POST, so a missing one means the request did not come from the gate page.
+        if (origin === undefined || !o.allowedHosts().some((h) => origin === `http://${h}`)) {
           return page(403, 'Refused', 'The request did not come from the gate page.');
         }
         const form = new URLSearchParams(req.body);

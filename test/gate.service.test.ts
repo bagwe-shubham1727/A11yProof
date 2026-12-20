@@ -216,6 +216,22 @@ describe('the review page', () => {
     }
   });
 
+  it('a valid proposal shows the exact diff, its hash, every screenshot, and enabled Approve and Refuse buttons', () => {
+    const g = makeGate();
+    g.service.submit(makePackage());
+    const { html, approveAllowed } = g.service.present(ID, {
+      ...PRESENT,
+      evidenceUrl: (i) => `/evidence/${ID}/${i.kind}/${i.index}`,
+    });
+    expect(approveAllowed).toBe(true);
+    expect(html).toContain(`<span class="hash" id="diff-hash">${hashDiff(SAMPLE_DIFF)}</span>`);
+    expect(html).toContain('<pre id="diff">');
+    for (const kind of ['before', 'after', 'layout']) expect(html).toContain(`<img src="/evidence/${ID}/${kind}/0"`);
+    expect(html).toMatch(/<button type="submit" name="decision" value="approve">Approve this exact diff<\/button>/);
+    expect(html).toMatch(/<button type="submit" name="decision" value="refuse">Refuse<\/button>/);
+    expect(html).toContain(`<input type="hidden" name="diffHash" value="${hashDiff(SAMPLE_DIFF)}">`);
+  });
+
   it('escapes everything that came from the run (no script can be injected through the diff or ids)', () => {
     const g = makeGate();
     const diff = '+<script>alert(1)</script>\n';

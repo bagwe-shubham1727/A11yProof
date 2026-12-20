@@ -34,7 +34,7 @@ npm run typecheck
 npm test
 ```
 
-The default suite: contract tests, policy, loop, ledger, approval, gate, PR opener (with fakes), network rules, redirects' pure logic. Last recorded result: 27 test files, 1093 tests passed, 0 failed, 0 skipped (2026-12-18, see [docs/evidence/final-runs-2026-12-18/](docs/evidence/final-runs-2026-12-18/)).
+The default suite: contract tests, policy, loop, ledger, approval, gate, PR opener (with fakes), network rules, redirects' pure logic. Last recorded result: 28 test files, 1107 tests passed, 0 failed, 0 skipped (2026-12-20, after the entry-point fixes, see [docs/evidence/cli-fix-verification-2026-12-20/](docs/evidence/cli-fix-verification-2026-12-20/)). After the ADR-0022 fix it was 27 files and 1100 ([docs/evidence/gate-origin-fix-verification-2026-12-20/](docs/evidence/gate-origin-fix-verification-2026-12-20/)); after the ADR-0021 fix, 1099 ([docs/evidence/loop-fix-verification-2026-12-20/](docs/evidence/loop-fix-verification-2026-12-20/)). The earlier result, 1093 tests on 2026-12-18, is kept in [docs/evidence/final-runs-2026-12-18/](docs/evidence/final-runs-2026-12-18/).
 
 Opt-in tests that drive a real Chromium against servers on 127.0.0.1 and a real local git repository:
 
@@ -45,6 +45,8 @@ npx playwright install chromium
 ```bash
 A11YPROOF_ADAPTER_BROWSER=1 npm run test:adapters
 ```
+
+Last recorded result: 11 test files, 96 tests passed (2026-12-20, same folder), including the 7 real-browser tests of the review gate in `test/adapters/gate-browser.test.ts` and the 3 exit tests of the entry point in `test/adapters/cli-exit.test.ts`. After the ADR-0022 fix it was 10 files and 93 tests; after the ADR-0021 fix, 9 files and 86 tests.
 
 No output of this suite is retained in this folder, so no result is given here ([evidence manifest](docs/evidence/MANIFEST.md)).
 
@@ -82,6 +84,37 @@ The October pitch (2026-10-13) was a different project: a **Marino Desk Assistan
 | A stop condition that is not "the model said it was done" | `src/stop.ts`: clean re-scan, budget exhausted or refusal; `test/stop.test.ts`, `test/loop.test.ts` |
 | A human gate bound to what the approver saw | `src/approval.ts`, `src/gate/`, `src/adapters/gate-server.ts`; [docs/05-gates.md](docs/05-gates.md) |
 
+## The driver's seat
+
+A11yProof is my project. I set its purpose, chose it, approved its requirements, directed each build step, decided which findings to fix and approved what goes into this submission. Claude (Claude Code) worked as my implementation and documentation assistant. It proposed options when I asked for them, translated the approved requirements into the formal contract, the code and the tests, drafted the documents and ran the checks. [SOURCES.md](SOURCES.md) lists its contributions in full; [FRICTIONAL.md](FRICTIONAL.md) records each decision as it happened.
+
+| Task | What I did | What Claude did | Record |
+|---|---|---|---|
+| Purpose and the safety bar | Set the goal: a project that solves a real problem and could ship to production safely and securely | Turned that goal into candidate projects | the pitch film's `SOURCES.md` (course repository); [docs/PROJECT-BRIEF.md](docs/PROJECT-BRIEF.md) §7 |
+| Choosing the project | Chose A11yProof from five candidates and named it | Proposed the five candidates | the pitch film's `SOURCES.md` |
+| Requirements and expected behaviour | Approved the requirements: checked the brief, submitted it as my pitch, and made it the specification for the build | Drafted the brief, including the gate behaviours it states | [docs/PROJECT-BRIEF.md](docs/PROJECT-BRIEF.md) |
+| The formal contract and the initial tests (the gate) | Authorized step 1; its pull request was merged from my account | Wrote `CONTRACT.md`, the typed interfaces and the initial test suite (15 test files) from the brief, failing on purpose before any implementation existed | [step-1 pull request](https://github.com/bagwe-shubham1727/A11yProof/pull/1); [docs/STEP-1.md](docs/STEP-1.md); see below |
+| Build steps 2 and 3 | Approved each step; both pull requests were merged from my account on 2026-12-10 | Implemented the loop, the tools, the gate and the PR opener, and proposed the design recorded in ADR-0001 to ADR-0012 | [step 2](https://github.com/bagwe-shubham1727/A11yProof/pull/2), [step 3](https://github.com/bagwe-shubham1727/A11yProof/pull/3); [docs/DECISIONS.md](docs/DECISIONS.md) |
+| Defects versus accepted risks | Rejected recording the gaps as accepted risks; required defects to be fixed first; set four decisions: a violation in an open pull request stays blocked until a person releases it, `run_aborted` is a separate record, a conservative content lint with a layout tolerance that cannot be switched off, and permission to install dependencies | Investigated, proposed the fixes, wrote each fix test-first | ADR-0015, ADR-0017, ADR-0018 in [docs/DECISIONS.md](docs/DECISIONS.md) |
+| The controlled failure | Wrote the PF-04 prediction on 2026-12-17 and kept it unchanged | Checked it against the contract and the code, drafted the other scenarios, ran the scripted test | [docs/PREMORTEM.md](docs/PREMORTEM.md) |
+| Review findings | Chose which findings to fix before submitting and which stay open (R-01, R-03) | Ran the reviews and the experiment that exposed the redirect chain; implemented the fixes | [docs/09-audit-note.md](docs/09-audit-note.md); ADR-0019, ADR-0020 |
+| Evidence and publication | Decided to withhold raw outputs that contain local paths and publish sanitized copies with checksums; that documents cite the course repository's commit; what is committed and published | Ran the commands, captured the output, made the sanitized copies and the manifest | [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) |
+| The final submission | My decision for this submission: Claude remains the only model provider, and I approve every file that enters it | Prepared the files for my approval | this README |
+| Consent, the decision and the sign-off | Mine. No maintainer has been asked yet. [AUTHOR: the ship, narrow, defer or stop decision and the sign-off] | Drafts only | [docs/10-transfer-reflection.md](docs/10-transfer-reflection.md) §4; [docs/09-audit-note.md](docs/09-audit-note.md) §5 |
+| The recording and the stranger run | Mine; not done yet | Nothing | [STRANGER-RUN.md](STRANGER-RUN.md) |
+
+**Why these parts stay mine:** [AUTHOR: one or two sentences in your own words.]
+
+### The gate, as it actually happened
+
+The course asks for the contract and the tests to be written before Claude implements.
+
+- **The gate came before the implementation.** The contract and its tests were step 1, in their own pull request, against stubs that throw "not implemented". That pull request was merged on 2026-12-09 (Eastern time); implementation began after it.
+- **The project direction and the requirements were mine.** I set the purpose and the safety bar, chose the project, approved the brief that states its requirements, and made that brief the specification for the build.
+- **Claude wrote the formal contract and the tests.** Claude translated the approved brief into `CONTRACT.md`, the typed interfaces and the initial test suite. I did not write `CONTRACT.md` or those tests.
+- **I authorized step 1, and its pull request was merged from my account.** It was merged 67 seconds after it was opened, with no review comments, so the pull request itself records no review. [AUTHOR: state what you reviewed before merging and how closely; if you did not read it line by line, say so.]
+- **What this means.** The course's gate expects the student to write the contract and the tests first. Here the direction and the approval were mine and the formal writing was Claude's. This is disclosed, not repaired: no tests were written afterwards to stand in for the gate, and nothing is backdated.
+
 ## The documents
 
 The ten documents of Chapter 15, in the order of the assignment. Some are drafts that the author still has to finish; each file says so at its top.
@@ -97,9 +130,9 @@ The ten documents of Chapter 15, in the order of the assignment. Some are drafts
 | 7 | evidence | [docs/07-evidence.md](docs/07-evidence.md) | drafted from saved outputs |
 | 8 | artifact | [docs/08-artifact.md](docs/08-artifact.md) | drafted |
 | 9 | audit-note | [docs/09-audit-note.md](docs/09-audit-note.md) | draft; judgments and the sign-off are the author's |
-| 10 | transfer-reflection | [docs/10-transfer-reflection.md](docs/10-transfer-reflection.md) | **not written; the author writes it** |
+| 10 | transfer-reflection | [docs/10-transfer-reflection.md](docs/10-transfer-reflection.md) | **not written by the author yet**; sections 3 and 5 hold a factual record drafted by Claude; the reflection, the decision and the judgments are the author's |
 
-Also here: [docs/CONTRACT.md](docs/CONTRACT.md) (the contract the tests encode), [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 to ADR-0020), [docs/STEP-1.md](docs/STEP-1.md) to [docs/STEP-3.md](docs/STEP-3.md) (how each build step was run), [docs/SOURCES.md](docs/SOURCES.md) (where the film's figures come from), [SOURCES.md](SOURCES.md) (what was used, written and contributed by Claude), [FRICTIONAL.md](FRICTIONAL.md), [STRANGER-RUN.md](STRANGER-RUN.md), [CLAUDE.md](CLAUDE.md) (the project rules), [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) (every saved evidence file with its checksum).
+Also here: [docs/CONTRACT.md](docs/CONTRACT.md) (the contract the tests encode), [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 to ADR-0022), [docs/STEP-1.md](docs/STEP-1.md) to [docs/STEP-3.md](docs/STEP-3.md) (how each build step was run), [docs/SOURCES.md](docs/SOURCES.md) (where the film's figures come from), [SOURCES.md](SOURCES.md) (what was used, written and contributed by Claude), [FRICTIONAL.md](FRICTIONAL.md), [STRANGER-RUN.md](STRANGER-RUN.md), [CLAUDE.md](CLAUDE.md) (the project rules), [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) (every saved evidence file with its checksum).
 
 ## Changes after step 3
 

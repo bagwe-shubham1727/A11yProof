@@ -19,9 +19,11 @@ import { ClaudeAgent } from '../adapters/claude-agent';
 import { composeRealPorts } from '../adapters/compose';
 import { FileLedger } from '../adapters/file-ledger';
 import { RemoteHumanGate } from '../adapters/remote-gate';
+import { closeBrowser } from '../adapters/browser-common';
 import { assertSecretFileSafe } from '../adapters/secure-file';
 import { RandomIds, checkRunConfig, executeRun } from '../run';
 import type { Clock } from '../types';
+import { runThenClose, summaryLine } from './finish';
 
 const clock: Clock = { now: () => new Date() };
 
@@ -104,6 +106,7 @@ const ports = composeRealPorts({
   ids,
 });
 
-const result = await executeRun(ports, config);
-console.log(`\nrun ${result.runId}: stopped (${result.stop.kind}), gate ${result.gate}, ${result.verifiedFixes} verified fix(es)`);
+// The scanner's shared browser would otherwise keep this process alive after the run ends, also after an error.
+const result = await runThenClose(() => executeRun(ports, config), closeBrowser, (m) => console.error(m));
+console.log(`\n${summaryLine(result)}`);
 if (result.pullRequest) console.log(`pull request: ${result.pullRequest.url}`);
