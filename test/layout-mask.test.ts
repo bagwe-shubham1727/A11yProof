@@ -1,8 +1,9 @@
 /**
  * Audit finding A-4 (2026-12-20): the re-scanner masks the box of each changed target before it compares screenshots.
- * For a whole-page rule (html-has-lang, document-title and others) axe names `html` or `body`, whose box is the whole
- * page, so everything was masked and the layout ratio was always 0: no layout change could fail. Whole-page targets
- * are now never masked; element targets still are. Pure tests: synthetic PNGs, no browser.
+ * For a whole-page rule (html-has-lang, document-title and others) axe names `html` or `body`, whose box is the page's
+ * whole content, so a layout change inside the content was not counted; only the canvas outside the box (below a short
+ * page) was compared. Whole-page targets are now never masked; element targets still are. Pure tests: synthetic PNGs,
+ * no browser. The synthetic whole-page box here covers the entire canvas, the worst case of that blind spot.
  */
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';

@@ -22,8 +22,9 @@ export interface Box {
 
 /**
  * True when an axe target names the whole document (`html`, `:root` or `body`, in the page or in a frame). Its box is
- * the whole page, so masking it would hide every layout change and the ratio would always be 0 (audit finding A-4).
- * Such a target is never masked; element-level targets still are.
+ * the page's whole content, so masking it hid every layout change inside the content; only the canvas outside the box
+ * (below a short page) was still compared (audit finding A-4). Such a target is never masked; element-level targets
+ * still are.
  */
 export function isWholePageTarget(target: readonly string[]): boolean {
   const last = (target[target.length - 1] ?? '').trim().toLowerCase();

@@ -2,7 +2,7 @@
 
 > **Status: one independent stranger run, recorded below. It was agent-driven.** An AI coding agent (Claude Code, `claude-opus-5-5`) typed the commands on the reviewer's machine. The reviewer operated it and made every permission decision: the Chromium download, the change of git binary, the live-model plan and its cost, and the approval at the gate. Nobody typed the commands one by one by hand. The reviewer did not help build A11yProof.
 >
-> **Source.** The reviewer's report, `STRANGER-RUN-OBSERVATIONS.md`, was received by the author on 2026-12-20 (34,946 bytes, SHA-256 `4f6f41ffd5a4c04cfcb7877353e256cde54e717a86e430432aea28dc2df35379`). It is kept by the author outside this repository and is not part of the submission. This file summarises it and keeps the reviewer's observations apart from the author's responses. Some early passages of the report were written before the live run and say that no real-model result is claimed. Later sections record the run, and this file follows that final state.
+> **Source.** The reviewer's report, `STRANGER-RUN-OBSERVATIONS.md`, was received by me on 2026-12-20 (34,946 bytes, SHA-256 `4f6f41ffd5a4c04cfcb7877353e256cde54e717a86e430432aea28dc2df35379`). It is kept by me outside this repository and is not part of the submission. This file summarises it and keeps the reviewer's observations apart from my responses. Some early passages of the report were written before the live run and say that no real-model result is claimed. Later sections record the run, and this file follows that final state.
 
 ## Who, when, where
 
@@ -40,7 +40,7 @@
 
 Every failure in both runs (17, and 27 with the browser flag) failed in test setup with `git init --quiet -b main` → `error: unknown switch 'b'`, from `test/adapters/helpers.ts`. None came from application logic. `git init -b` needs git 2.28 or later, and no git version was documented. Only the third row reproduces the README's 11 files and 96 tests, and only with the newer git.
 
-**Author's note (inspection, not a test):** the production code's git commands (`clone --branch`, `checkout -b`, `-c` settings) are older forms. The requirement comes from the test helper. The production code has not been run with git 2.15 by anyone.
+**Note by Claude Code (code inspection, not a test):** the production code's git commands (`clone --branch`, `checkout -b`, `-c` settings) are older forms. The requirement comes from the test helper. The production code has not been run with git 2.15 by anyone.
 
 ### Check-only mode and the gate tools (executed independently)
 
@@ -78,7 +78,7 @@ None of it touched the A11yProof repositories.
 - The Ed25519 signature verified with Node's `crypto.verify`. It failed when the decision was changed to `refuse`, and failed when one hash character was changed.
 - To re-check the signature, three signed fields had to be rebuilt from documented defaults, because the ledger's `human_decision` entry does not store them: `expiresAt`, `headBranch` and `baseBranch`.
 
-**What this run does and does not show:** one model, one synthetic page, one planted violation. As in the author's runs, "the model chose the intended violation" is true by construction. No refusal and no deferral were tried. The permission policy was not tested by a real model. It is not evidence of quality on real sites.
+**What this run does and does not show:** one model, one synthetic page, one planted violation. As in my runs, "the model chose the intended violation" is true by construction. No refusal and no deferral were tried. The permission policy was not tested by a real model. It is not evidence of quality on real sites.
 
 ## Usability observations (the reviewer's)
 
@@ -112,7 +112,9 @@ None of it touched the A11yProof repositories.
 
 Reconcile the README with the evidence; state git ≥ 2.28; correct the Chromium size; fill the `[AUTHOR]` placeholders; fix the contradictory sentence; say which commit is authoritative; add a "try it locally" walkthrough with a bundled page and, if possible, a scripted-model demo; add a live-run checklist (target page, serving it on 127.0.0.1, `protectedBranches`, a trial `maxLayoutDiffRatio`, the cost, and that an approval pushes a branch and opens a pull request); list the CLI flags and model ids; use `npm ci` throughout; note that rulesets need a public repository or a paid plan; say that all five variables must be exported in the agent's shell and that the gate prints a new token on each restart; print a one-line summary instead of a stack trace when the API rejects the credential; record `expiresAt`, `headBranch` and `baseBranch` in the ledger's `human_decision`.
 
-## What the author changed in response (2026-12-20, in the working tree; not yet committed when this was written)
+## Changes made following the stranger run (2026-12-20, in the working tree; not yet committed when this was written)
+
+The changes documented below were implemented by Claude Code following my review of the stranger-run results and my direction on the required corrections.
 
 - **README, before the report arrived** (found independently the same day): the "What ran, and what did not" table, the status paragraph, and the contradictory opt-in suite sentence were rewritten to match `docs/07-evidence.md`. The reviewer saw the old text at `9a3fad2`.
 - **README, after the report:**
@@ -121,7 +123,7 @@ Reconcile the README with the evidence; state git ≥ 2.28; correct the Chromium
   - said which commit is the submission reference;
   - recorded this run in the status and "What ran" sections.
 - **Other documents:** `docs/07-evidence.md` no longer says there was no stranger run, and `SOURCES.md` discloses that the reviewer's agent was Claude Code.
-- **Code, later the same day (R3), with the author's approval:** two of the reviewer's findings were fixed. A run that throws, such as a rejected credential, now ends in one `run failed: …` line and exit status 1 instead of a stack trace. New `human_decision` entries also record `expiresAt`, `headBranch` and `baseBranch`. The reviewer's results above were measured before these fixes and are unchanged; the reviewer has not re-run the project since.
+- **Code, later the same day (R3), with my approval:** two of the reviewer's findings were fixed. A run that throws, such as a rejected credential, now ends in one `run failed: …` line and exit status 1 instead of a stack trace. New `human_decision` entries also record `expiresAt`, `headBranch` and `baseBranch`. The reviewer's results above were measured before these fixes and are unchanged; the reviewer has not re-run the project since.
 
 ## Unresolved
 

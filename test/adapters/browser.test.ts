@@ -127,8 +127,8 @@ describe.skipIf(!BROWSER_TESTS)('Playwright adapters (local fixtures only)', () 
     expect(after.layout.horizontalOverflowIntroduced).toBe(true);
   });
 
-  // A-4 (2026-12-20): a whole-page rule (html-has-lang, document-title) names html or body. Their box is the whole page,
-  // so masking it hid every layout change. Before the fix these ratios were 0.
+  // A-4 (2026-12-20): a whole-page rule (html-has-lang, document-title) names html or body. Their box is the page's
+  // content, so masking it hid layout changes inside the content; only the area outside it was compared.
   it.each([[['html']], [['body']], [['html > body']]])('does not mask a whole-page target %j: a layout change is still measured (A-4)', async (target) => {
     const { live, store, sandbox, editor } = await world();
     const url = `${live.origin}/index.html`;
