@@ -6,7 +6,7 @@ INFO 7375 Prompt Engineering & AI, Northeastern. Student: Shubham Bagwe. Instruc
 
 This folder is published twice with the same files: in the course repository at `fall-2026/shubham-b/final-project/`, whose commit is the submission reference given in Canvas, and in my personal repository `bagwe-shubham1727/A11yProof`. The two commit hashes differ; a course commit is not found in the personal repository, and the reverse.
 
-**Commit references.** The course repository is the source of truth. Its reference commit for this folder, checked on 2026-12-20, is `d6b5eedd581e9743aae805557c96206ee3aa1054`, which holds the same files as personal-repository commit `9a3fad2`. Later work (personal-repository commit `1557d36` and the documentation edits after it) reaches the course repository only with the final synchronization; that course commit is the one to be given in Canvas. Other commit hashes in these documents are not course-repository commits: those of A11yProof itself (for example `8cacbe6`, `9a3fad2` and `1557d36`) are personal-repository commits, kept as provenance for saved outputs and runs, and a few name commits in the private throwaway test repository or the reviewer's repository, as the text says. This replaces the stricter rule of 2026-12-18 recorded in [FRICTIONAL.md](FRICTIONAL.md) (documents would never refer to a personal repository's commits).
+**Commit references.** The course repository is the source of truth. The earlier course commit for this folder, `d6b5eedd581e9743aae805557c96206ee3aa1054`, holds the same files as personal-repository commit `9a3fad2`. Course commit `81ef438962386656bd353fdb1d36d78a6974e694` (2026-12-20) holds the same files as personal-repository commit `cdb3f33`, which includes personal-repository commit `1557d36` and the documentation edits after it. This README was edited after that course commit, so the course commit that contains it is a later one; a commit cannot contain its own hash, so that commit is named in Canvas, not here. Other commit hashes in these documents are not course-repository commits: those of A11yProof itself (for example `8cacbe6`, `9a3fad2` and `1557d36`) are personal-repository commits, kept as provenance for saved outputs and runs, and a few name commits in the private throwaway test repository or the reviewer's repository, as the text says. This replaces the stricter rule of 2026-12-18 recorded in [FRICTIONAL.md](FRICTIONAL.md) (documents would never refer to a personal repository's commits).
 
 ## Status, in plain words
 
@@ -26,7 +26,16 @@ Past tense in this README means it ran. Its output is saved under [docs/evidence
 
 ### Install
 
-From the folder that holds this README:
+Get the folder from the course repository. The repository is large, so this sparse clone fetches only this folder:
+
+```bash
+git clone --filter=blob:none --sparse https://github.com/nikbearbrown/info-7375-prompt-engineering-for-generative-ai.git
+cd info-7375-prompt-engineering-for-generative-ai
+git sparse-checkout set fall-2026/shubham-b/final-project
+cd fall-2026/shubham-b/final-project
+```
+
+Then, from the folder that holds this README:
 
 ```bash
 npm ci
@@ -66,7 +75,13 @@ To see what a run would do without running it (this makes no network call and sp
 npm run a11yproof -- --config run.json
 ```
 
-A real run (`--run`) needs a GitHub App, a gate key, an Anthropic API key and a target repository. I set these up only for a private throwaway repository and made ten attempts there on 2026-12-20 ([docs/07-evidence.md](docs/07-evidence.md)). Six were runs with model output: five before the audit fixes A-1 to A-4, and one after them (`run_da85439dbfcc`, at personal-repository commit `1557d36`, refused at the gate by plan, so no pull request). Three were rejected by the API before any model output (two HTTP 401 for the API key, one HTTP 400 for the credit balance; no cost), and one made no API call (the fixture server and the gate were not running). No real run has targeted a real website or a maintainer-owned repository.
+The config must list at least one gate public key under `gate.trustedKeys`; the check refuses a config without one. Make a key first, as in [docs/STEP-3.md, "Run the gate locally"](docs/STEP-3.md#run-the-gate-locally), with a key directory outside any git repository (the command refuses one inside), and copy the public key it prints into the config:
+
+```bash
+npm run gate -- keygen --dir <dir>
+```
+
+A real run (`--run`) needs a GitHub App, a gate key, an Anthropic API key and a target repository. Setup: [docs/STEP-3.md](docs/STEP-3.md), sections ["Creating the GitHub App"](docs/STEP-3.md#creating-the-github-app-a-person-has-to-do-this) and ["Run the gate locally"](docs/STEP-3.md#run-the-gate-locally). The entry point refuses `--run` unless five environment variables are set: `A11YPROOF_GATE_SUBMIT_TOKEN`, `A11YPROOF_GITHUB_APP_ID`, `A11YPROOF_GITHUB_INSTALLATION_ID`, `A11YPROOF_GITHUB_APP_KEY_FILE` and `ANTHROPIC_API_KEY` ([docs/08-artifact.md](docs/08-artifact.md)). The entry point also accepts `--source`, `--sandbox-root`, `--gate-url`, `--model`, `--commit-name` and `--commit-email`; these flags are not fully documented in the current run instructions. Other unresolved setup gaps are listed in [STRANGER-RUN.md](STRANGER-RUN.md#unresolved). I set these up only for a private throwaway repository and made ten attempts there on 2026-12-20 ([docs/07-evidence.md](docs/07-evidence.md)). Six were runs with model output: five before the audit fixes A-1 to A-4, and one after them (`run_da85439dbfcc`, at personal-repository commit `1557d36`, refused at the gate by plan, so no pull request). Three were rejected by the API before any model output (two HTTP 401 for the API key, one HTTP 400 for the credit balance; no cost), and one made no API call (the fixture server and the gate were not running). No real run has targeted a real website or a maintainer-owned repository.
 
 ## What ran, and what did not
 
@@ -114,7 +129,7 @@ A11yProof is my project. I set its purpose, chose it, approved its requirements,
 | Build steps 2 and 3 | Approved each step; both pull requests were merged from my account on 2026-12-10 | Implemented the loop, the tools, the gate and the PR opener, and proposed the design recorded in ADR-0001 to ADR-0012 | [step 2](https://github.com/bagwe-shubham1727/A11yProof/pull/2), [step 3](https://github.com/bagwe-shubham1727/A11yProof/pull/3); [docs/DECISIONS.md](docs/DECISIONS.md) |
 | Defects versus accepted risks | Rejected recording the gaps as accepted risks; required defects to be fixed first; set four decisions: a violation in an open pull request stays blocked until a person releases it, `run_aborted` is a separate record, a conservative content lint with a layout tolerance that cannot be switched off, and permission to install dependencies | Investigated, proposed the fixes, wrote each fix test-first | ADR-0015, ADR-0017, ADR-0018 in [docs/DECISIONS.md](docs/DECISIONS.md) |
 | The controlled failure | Wrote the PF-04 prediction on 2026-12-17 and kept it unchanged | Checked it against the contract and the code, drafted the other scenarios, ran the scripted test | [docs/PREMORTEM.md](docs/PREMORTEM.md) |
-| Review findings | Chose which findings to fix before submitting and which stay open (R-01, R-03) | Ran the reviews and the experiment that exposed the redirect chain; implemented the fixes | [docs/09-audit-note.md](docs/09-audit-note.md); ADR-0019, ADR-0020 |
+| Review findings | Chose which findings to fix before submitting and which stay open (A-R01, A-R03) | Ran the reviews and the experiment that exposed the redirect chain; implemented the fixes | [docs/09-audit-note.md](docs/09-audit-note.md); ADR-0019, ADR-0020 |
 | Evidence and publication | Decided to withhold raw outputs that contain local paths and publish sanitized copies with checksums; that documents cite the course repository's commit; what is committed and published | Ran the commands, captured the output, made the sanitized copies and the manifest | [docs/evidence/MANIFEST.md](docs/evidence/MANIFEST.md) |
 | The final submission | My decision for this submission: Claude remains the only model provider, and I approve every file that enters it | Prepared the files for my approval | this README |
 | Consent, the decision and the sign-off | Mine. No maintainer has been asked. Decision: Narrow (see §4); the two existing pull requests are controlled-test artifacts and authorize nothing further. I approve the Narrow decision for A11yProof as a limited research prototype operating on synthetic local pages and controlled test repositories. I reviewed the project evidence, the documented security findings, the remediation results and the stranger-run findings. I accept the documented limitations and do not authorize expansion to production, maintainer-owned or other third-party repositories without a new documented decision. | Drafts only | [docs/10-transfer-reflection.md](docs/10-transfer-reflection.md) §4; [docs/09-audit-note.md](docs/09-audit-note.md) §5 |
@@ -172,8 +187,8 @@ After the final security audit (2026-12-20), four findings were fixed (A-1 to A-
 These are written down so a reader does not have to find them. The full list is in [docs/CONTRACT.md](docs/CONTRACT.md) sections 3.1 and 8.
 
 - **Not browser isolation.** The scanner is an ordinary browser running a page's script. DNS rebinding, WebRTC and WebTransport are not handled, and public hosts are not restricted, so a page can send data it can read to any public host.
-- **Navigation hosts are not checked for private addresses (review finding R-01, open).** An allow-listed name whose DNS the site owner points at a private address is fetched from the machine running the scanner.
-- **The content lint judges each replacement, not the resulting diff (R-03, open).** It is defense in depth. A person reading the exact diff at the gate is the control.
+- **Navigation hosts are not checked for private addresses (review finding A-R01, open).** An allow-listed name whose DNS the site owner points at a private address is fetched from the machine running the scanner.
+- **The content lint judges each replacement, not the resulting diff (A-R03, open).** It is defense in depth. A person reading the exact diff at the gate is the control.
 - **The ledger keeps error text as it was thrown.** A `run_aborted` entry stores the error's message, clipped to 500 characters but not redacted: only the terminal line is. For a model API error that is the status, the provider's error text, the request id and the URL path, never a header or the API key; the three real API errors recorded on 2026-12-20 held nothing more. The ledger file is created with the default file mode, so on a shared machine other users may be able to read it.
 - **The release of a blocked violation is not signed** ([docs/STEP-3.md](docs/STEP-3.md)).
 - **A soft 404 that returns real markup is read as a page.** The gate's screenshots are the only check.
